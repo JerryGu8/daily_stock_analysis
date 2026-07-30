@@ -193,14 +193,14 @@ def page_template(
     current_href: str,
     generated_at: str,
 ) -> str:
-    nav_items = "\n".join(
-        (
-            f'<li><a href="{html.escape(item["href"], quote=True)}"'
-            f'{" aria-current=\"page\"" if item["href"] == current_href else ""}>'
+    nav_item_parts: list[str] = []
+    for item in reports:
+        current_attr = ' aria-current="page"' if item["href"] == current_href else ""
+        nav_item_parts.append(
+            f'<li><a href="{html.escape(item["href"], quote=True)}"{current_attr}>'
             f'{html.escape(item["title"])}</a></li>'
         )
-        for item in reports
-    )
+    nav_items = "\n".join(nav_item_parts)
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
