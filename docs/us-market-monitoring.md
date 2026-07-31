@@ -1,11 +1,15 @@
-# 美股日报与每小时扫描
+# A股/美股开盘分析与每小时扫描
 
-本功能由 GitHub Actions 云端运行，不依赖本地网页、终端或电脑保持开机。它包含两条独立任务：
+本功能由 GitHub Actions 云端运行，不依赖本地网页、终端或电脑保持开机。自动分析拆成四条互不阻塞的路径：
 
-- **美股每日复盘**：美东工作日 17:30 运行，调用仓库已配置的 Kimi/OpenAI-compatible 接口生成中文美股大盘复盘，并通过企业微信群机器人发送。
+- **A股开盘大盘与机会**：北京时间工作日 09:35 启动。A股大盘报告与自选池规则筛选并行运行，各自完成后立即通过企业微信发送；没有达到阈值的个股时不发送空的机会消息。
+- **美股开盘大盘分析**：美东工作日 09:35 运行，调用仓库已配置的 OpenAI-compatible 接口生成美股大盘分析并发送。
+- **美股开盘自选分析**：美东工作日 09:40 运行，只分析 `US_WATCHLIST`。固定 2 个并发，每累计 2 个有效结果立即推送，最后不足 2 个的余数也会单独推送。
 - **美股每小时机会扫描**：美东工作日常规交易时段 09:45 至 15:45，每小时运行一次。扫描 iShares OEF 的最新权益持仓（跟踪 S&P 100）和用户自选股。
 
-GitHub 的时区计划会自动处理美国夏令时；脚本还会使用 NYSE 日历过滤周末、休市日和非交易时段。
+旧的 **手动股票分析** 工作流不再定时触发，只保留人工排查和临时全量运行入口。GitHub 的时区计划会自动处理美国夏令时；脚本还会使用交易所日历过滤周末、休市日和非交易时段。
+
+个股模型输出的 JSON 完整性补全最多重试 1 次。补全后仍不是有效 JSON、但模型返回了非空文本时，系统会把它标记为低置信度降级结果，保留原文并继续纳入报告；空响应仍然按失败处理。
 
 ## 小时扫描的判断方式
 
@@ -31,15 +35,16 @@ GitHub 的时区计划会自动处理美国夏令时；脚本还会使用 NYSE �
 
 | 名称 | 用途 |
 |---|---|
-| `OPENAI_API_KEY` | Kimi API Key；用于美股每日复盘 |
-| `WECHAT_WEBHOOK_URL` | 企业微信群机器人地址；日报和小时候选都使用 |
+| `OPENAI_API_KEY` | 当前 OpenAI-compatible 服务的 API Key，例如 DeepSeek 或 Kimi |
+| `WECHAT_WEBHOOK_URL` | 企业微信群机器人地址；全部开盘报告和小时候选都使用 |
 
-Kimi 还需要以下 Repository variables（如果现有 A 股日报已可运行，一般已经设置）：
+模型服务还需要以下 Repository variables：
 
 | 名称 | 建议值 |
 |---|---|
-| `OPENAI_BASE_URL` | `https://api.moonshot.cn/v1` |
-| `OPENAI_MODEL` | 账户实际可用的 Kimi 模型名 |
+| `OPENAI_BASE_URL` | 服务商提供的 OpenAI-compatible 地址 |
+| `OPENAI_MODEL` | 账户实际可用的模型名 |
+| `LITELLM_MODEL` | 通常为 `openai/<模型名>` |
 
 ### 添加自选股或持仓
 
@@ -50,6 +55,17 @@ Kimi 还需要以下 Repository variables（如果现有 A 股日报已可运行
 
 它是非敏感配置，使用 Variable 即可。修改后下一轮自动生效，无需改代码。
 
+A股机会筛选读取现有的 `STOCK_LIST`，但不会逐只调用 AI；A股 AI 仅用于大盘分析。
+
+### 可选的 Tushare
+
+把 Tushare token 保存为 Repository Secret `TUSHARE_TOKEN`。项目会自动优先使用 Tushare 获取 A 股日线和名称，失败时仍会回退到免费数据源。
+
+- 对历史日线和收盘后批量数据，Tushare 通常比公开网页源更稳定，能减少重试并缩短 A 股任务耗时。
+- 普通 `daily` 数据在收盘后更新，开盘时只能提供上一交易日的完整日线；开盘实时价仍使用腾讯/AkShare 等实时源。
+- 若账户另行开通 Tushare 实时分钟权限，才可把盘中分钟数据也交给 Tushare。
+- Tushare 不会减少 DeepSeek 的生成耗时，也不会修复模型返回空内容或无效 JSON。
+
 ### 可选 Variables
 
 | 名称 | 默认值 | 说明 |
@@ -59,12 +75,15 @@ Kimi 还需要以下 Repository variables（如果现有 A 股日报已可运行
 | `US_SCAN_MAX_ALERTS` | `5` | 单轮最多推送数量 |
 | `US_SCAN_MIN_DOLLAR_VOLUME` | `50000000` | 20 日中位日成交额下限（美元） |
 | `US_SP100_DOWNLOAD_TIMEOUT` | `20` | 官方成分名单下载超时（秒） |
+| `A_SCAN_SCORE_THRESHOLD` | `65` | A股自选机会提醒阈值 |
+| `A_SCAN_MAX_CANDIDATES` | `5` | A股开盘单次最多候选数 |
 
 ## 第一次验证
 
-1. 打开 `Actions → 美股每日复盘 → Run workflow`，需要测试非交易日时勾选“强制运行”。
-2. 打开 `Actions → 美股每小时机会扫描 → Run workflow`，第一次保留“仅预览候选”为 `true`。运行日志会显示候选，但不会发群消息。
-3. 确认预览合理后再次手动运行，把“仅预览候选”改成 `false`。如果有达到阈值的新候选，群内会收到消息；没有候选属于正常结果。
+1. 打开 `Actions → A股开盘大盘与机会 → Run workflow`。首次可把“A股机会只预览”设为 `true`；非交易时段测试时再勾选“强制运行”。
+2. 打开 `Actions → 美股开盘大盘分析 → Run workflow`，非交易日测试时勾选“强制运行”。
+3. 打开 `Actions → 美股开盘自选分析 → Run workflow`，确认群里按最多 2 只一批收到结果。
+4. 打开 `Actions → 美股每小时机会扫描 → Run workflow`，第一次保留“仅预览候选”为 `true`。确认合理后再关闭预览；没有候选属于正常结果。
 
 两个工作流保存后会按时间自动运行，不需要本地终端。它们与 GitHub Pages 网页发布相互独立。
 
@@ -76,4 +95,4 @@ Kimi 还需要以下 Repository variables（如果现有 A 股日报已可运行
 
 ## 停用与回滚
 
-在对应工作流右上角菜单选择 **Disable workflow** 即可暂停日报或小时扫描，不影响原有 A 股分析。删除 `US_WATCHLIST` 只会停止额外自选股扫描，S&P 100 扫描仍会继续。
+在对应工作流右上角菜单选择 **Disable workflow** 即可单独暂停 A 股大盘、美股大盘、美股自选或小时扫描。删除 `US_WATCHLIST` 会让美股自选分析停止，但 S&P 100 小时扫描仍可继续。

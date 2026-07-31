@@ -1,0 +1,142 @@
+name: A股开盘大盘与机会
+
+on:
+  schedule:
+    # A 股开盘 5 分钟后运行。
+    - cron: '35 9 * * 1-5'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      force_run:
+        description: '强制运行（跳过交易日/交易时段检查）'
+        required: false
+        default: false
+        type: boolean
+      opportunity_dry_run:
+        description: 'A股机会只预览，不推送'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cn-market-open
+  cancel-in-progress: false
+
+jobs:
+  market:
+    name: A股大盘分析
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 创建输出目录
+        run: mkdir -p data logs reports
+
+      - name: 生成 A 股开盘大盘分析并推送
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL || secrets.LITELLM_MODEL }}
+          LITELLM_FALLBACK_MODELS: ${{ vars.LITELLM_FALLBACK_MODELS || secrets.LITELLM_FALLBACK_MODELS }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEYS: ${{ secrets.DEEPSEEK_API_KEYS }}
+
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          TUSHARE_HTTP_URL: ${{ vars.TUSHARE_HTTP_URL || secrets.TUSHARE_HTTP_URL }}
+          TICKFLOW_API_KEY: ${{ secrets.TICKFLOW_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+          BOCHA_API_KEYS: ${{ secrets.BOCHA_API_KEYS }}
+          ANSPIRE_API_KEYS: ${{ secrets.ANSPIRE_API_KEYS }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          WECHAT_MSG_TYPE: ${{ vars.WECHAT_MSG_TYPE || secrets.WECHAT_MSG_TYPE || 'markdown' }}
+          NOTIFICATION_REPORT_CHANNELS: ${{ vars.NOTIFICATION_REPORT_CHANNELS || secrets.NOTIFICATION_REPORT_CHANNELS }}
+
+          MARKET_REVIEW_ENABLED: 'true'
+          MARKET_REVIEW_REGION: 'cn'
+          MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
+          TRADING_DAY_CHECK_ENABLED: 'true'
+          REPORT_LANGUAGE: ${{ vars.REPORT_LANGUAGE || secrets.REPORT_LANGUAGE || 'zh' }}
+          REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'simple' }}
+          REPORT_SHOW_LLM_MODEL: ${{ vars.REPORT_SHOW_LLM_MODEL || secrets.REPORT_SHOW_LLM_MODEL || 'true' }}
+          REPORT_INTEGRITY_RETRY: '1'
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force_run || false }}
+        run: |
+          FORCE_ARG=""
+          if [ "$FORCE_RUN" = "true" ]; then
+            FORCE_ARG="--force-run"
+          fi
+          python main.py --market-review $FORCE_ARG
+
+      - name: 上传 A 股大盘报告
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cn-market-open-reports-${{ github.run_number }}
+          path: |
+            reports/
+            logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  opportunities:
+    name: A股自选机会筛选
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 筛选 A 股自选机会并推送
+        env:
+          A_SHARE_WATCHLIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          TUSHARE_HTTP_URL: ${{ vars.TUSHARE_HTTP_URL || secrets.TUSHARE_HTTP_URL }}
+          TICKFLOW_API_KEY: ${{ secrets.TICKFLOW_API_KEY }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY || 'tencent,akshare_sina,efinance,akshare_em' }}
+          A_SCAN_MAX_WORKERS: '2'
+          A_SCAN_SCORE_THRESHOLD: ${{ vars.A_SCAN_SCORE_THRESHOLD || '65' }}
+          A_SCAN_MAX_CANDIDATES: ${{ vars.A_SCAN_MAX_CANDIDATES || '5' }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force_run || false }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.opportunity_dry_run || false }}
+        run: |
+          ARGS=()
+          if [ "$FORCE_RUN" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/a_market_scan.py "${ARGS[@]}"

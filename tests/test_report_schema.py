@@ -359,7 +359,7 @@ class TestAnalyzerSchemaFallback(unittest.TestCase):
 
         self.assertEqual(getattr(context.exception, "details", {}).get("reason"), "parser_contract_failed")
 
-    def test_parse_response_falls_back_when_parser_contract_fails(self) -> None:
+    def test_parse_response_preserves_text_when_parser_contract_fails(self) -> None:
         analyzer = GeminiAnalyzer()
         response = json.dumps({
             "stock_name": "贵州茅台",
@@ -371,9 +371,11 @@ class TestAnalyzerSchemaFallback(unittest.TestCase):
 
         result = analyzer._parse_response(response, "600519", "股票600519")
 
-        self.assertFalse(result.success)
+        self.assertTrue(result.success)
         self.assertEqual(result.sentiment_score, 50)
         self.assertIn("JSON", result.error_message)
+        self.assertEqual(result.raw_response, response)
+        self.assertIn("analysis_summary", result.analysis_summary)
 
     def test_parse_text_response_honors_injected_runtime_report_language(self) -> None:
         """Fallback text parsing should use the analyzer's injected config, not the global singleton."""
@@ -386,3 +388,4 @@ class TestAnalyzerSchemaFallback(unittest.TestCase):
         self.assertEqual(result.trend_prediction, "Bullish")
         self.assertEqual(result.operation_advice, "Buy")
         self.assertEqual(result.confidence_level, "Low")
+        self.assertTrue(result.success)

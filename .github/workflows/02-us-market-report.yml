@@ -1,9 +1,9 @@
-name: 美股每日复盘
+name: 美股开盘大盘分析
 
 on:
   schedule:
-    # 美股收盘后运行；IANA 时区会自动处理美国夏令时。
-    - cron: '30 17 * * 1-5'
+    # 开盘 5 分钟后运行；IANA 时区会自动处理美国夏令时。
+    - cron: '35 9 * * 1-5'
       timezone: America/New_York
   workflow_dispatch:
     inputs:
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: us-market-daily-report
+  group: us-market-open-report
   cancel-in-progress: false
 
 jobs:
@@ -43,9 +43,9 @@ jobs:
       - name: 创建输出目录
         run: mkdir -p data logs reports
 
-      - name: 生成美股每日复盘并推送
+      - name: 生成美股开盘大盘分析并推送
         env:
-          # Kimi 使用 OpenAI-compatible 接口；沿用仓库中已有的 Key 和模型变量。
+          # Kimi、DeepSeek 等 OpenAI-compatible 接口共用这些变量。
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
           OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
@@ -75,6 +75,7 @@ jobs:
           REPORT_LANGUAGE: ${{ vars.REPORT_LANGUAGE || secrets.REPORT_LANGUAGE || 'zh' }}
           REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'simple' }}
           REPORT_SHOW_LLM_MODEL: ${{ vars.REPORT_SHOW_LLM_MODEL || secrets.REPORT_SHOW_LLM_MODEL || 'true' }}
+          REPORT_INTEGRITY_RETRY: '1'
           FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force_run || false }}
         run: |
           FORCE_ARG=""
@@ -83,11 +84,11 @@ jobs:
           fi
           python main.py --market-review $FORCE_ARG
 
-      - name: 上传美股复盘报告
+      - name: 上传美股大盘报告
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: us-market-reports-${{ github.run_number }}
+          name: us-market-open-reports-${{ github.run_number }}
           path: |
             reports/
             logs/
