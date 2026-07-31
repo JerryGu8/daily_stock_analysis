@@ -1117,6 +1117,14 @@ const settingsHelpZhCN: SettingsHelpMap = {
     impact: ['影响通知推送时机和频率。'],
     notes: ['跟踪大量股票时可能产生较多通知消息。'],
   },
+  'settings.notification.NOTIFICATION_BATCH_SIZE': {
+    title: '分批推送数量',
+    summary: '累计指定数量的成功分析结果后立即推送，而不是等待全部完成。',
+    usage: '设为 2 时每完成 2 个有效结果发送一批；设为 0 时保持全部完成后汇总发送。',
+    valueNotes: ['允许 0–100；最后不足一批的结果仍会单独发送。'],
+    impact: ['影响多股分析通知的到达时机和消息数量。'],
+    notes: ['开启逐股推送或合并推送时，本设置不生效。'],
+  },
   'settings.report.MERGE_EMAIL_NOTIFICATION': {
     title: '合并邮件通知',
     summary: '将个股分析与大盘复盘合并为一封邮件发送。',
@@ -2303,6 +2311,14 @@ const settingsHelpEnUS: SettingsHelpMap = {
     valueNotes: ['Enabled mode is more timely but increases push frequency.'],
     impact: ['Affects notification timing and frequency.'],
     notes: ['Tracking many stocks can produce a large number of notifications when enabled.'],
+  },
+  'settings.notification.NOTIFICATION_BATCH_SIZE': {
+    title: 'Notification Batch Size',
+    summary: 'Send after a configured number of successful analysis results instead of waiting for the full run.',
+    usage: 'Set to 2 to send every two valid results; set to 0 to keep one final aggregate notification.',
+    valueNotes: ['Accepted range: 0–100. A final incomplete batch is still sent.'],
+    impact: ['Changes notification timing and the number of messages for multi-stock analysis.'],
+    notes: ['Ignored when per-stock immediate notification or merged notification mode is enabled.'],
   },
   'settings.report.MERGE_EMAIL_NOTIFICATION': {
     title: 'Merge Email Notification',

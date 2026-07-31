@@ -953,6 +953,8 @@ class Config:
 
     # 单股推送模式：每分析完一只股票立即推送，而不是汇总后推送
     single_stock_notify: bool = False
+    # 分批推送模式：累计 N 个成功结果立即推送；0 表示完成全部分析后再汇总推送
+    notification_batch_size: int = 0
 
     # 报告类型：simple(精简) 或 full(完整)
     report_type: str = "simple"
@@ -1909,6 +1911,12 @@ class Config:
                 default=False,
             ),
             single_stock_notify=os.getenv('SINGLE_STOCK_NOTIFY', 'false').lower() == 'true',
+            notification_batch_size=parse_env_int(
+                os.getenv('NOTIFICATION_BATCH_SIZE'),
+                0,
+                field_name='NOTIFICATION_BATCH_SIZE',
+                minimum=0,
+            ),
             report_type=cls._parse_report_type(os.getenv('REPORT_TYPE', 'simple')),
             report_language=cls._parse_report_language(report_language_raw),
             report_summary_only=os.getenv('REPORT_SUMMARY_ONLY', 'false').lower() == 'true',

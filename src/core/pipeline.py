@@ -3164,14 +3164,32 @@ class StockAnalysisPipeline:
             report_type = ReportType.SIMPLE
         # Issue #128: 从配置读取分析间隔
         analysis_delay = getattr(self.config, 'analysis_delay', 0)
+        notification_batch_size = max(
+            0,
+            int(getattr(self.config, 'notification_batch_size', 0) or 0),
+        )
+        batch_notify_enabled = (
+            notification_batch_size > 0
+            and send_notification
+            and not dry_run
+            and not single_stock_notify
+            and not merge_notification
+        )
 
         if single_stock_notify:
             logger.info(
                 "已启用单股推送模式：分析仍并发执行，通知改为在结果收集侧串行发送（报告类型: %s）",
                 report_type_str,
             )
+        elif batch_notify_enabled:
+            logger.info(
+                "已启用分批推送模式：每累计 %d 个成功结果立即发送一次（报告类型: %s）",
+                notification_batch_size,
+                report_type_str,
+            )
         
         results: List[AnalysisResult] = []
+        pending_notification_batch: List[AnalysisResult] = []
         
         # 使用线程池并发处理
         # 注意：max_workers 设置较低（默认3）以避免触发反爬
@@ -3203,6 +3221,16 @@ class StockAnalysisPipeline:
                                 report_type=report_type,
                                 fallback_code=code,
                             )
+                        elif batch_notify_enabled:
+                            pending_notification_batch.append(result)
+                            if len(pending_notification_batch) >= notification_batch_size:
+                                batch = list(pending_notification_batch)
+                                pending_notification_batch.clear()
+                                logger.info(
+                                    "分批推送：本批 %d 个结果已完成，立即发送",
+                                    len(batch),
+                                )
+                                self._send_notifications(batch, report_type)
                     elif result and not result.success:
                         logger.warning(
                             f"[{code}] 分析结果标记为失败，不计入汇总: "
@@ -3220,6 +3248,13 @@ class StockAnalysisPipeline:
 
                 except Exception as e:
                     logger.error(f"[{code}] 任务执行失败: {e}")
+
+        if batch_notify_enabled and pending_notification_batch:
+            logger.info(
+                "分批推送：发送最后不足一批的 %d 个结果",
+                len(pending_notification_batch),
+            )
+            self._send_notifications(list(pending_notification_batch), report_type)
         
         # 统计
         elapsed_time = time.time() - start_time
@@ -3259,6 +3294,8 @@ class StockAnalysisPipeline:
                 # 合并模式（Issue #190）：仅保存，不推送，由 main 层合并个股+大盘后统一发送
                 logger.info("合并推送模式：跳过本次推送，将在个股+大盘复盘后统一发送")
                 self._send_notifications(results, report_type, skip_push=True)
+            elif batch_notify_enabled:
+                logger.info("分批推送模式：全部结果已按批发送，跳过最终重复汇总推送")
             else:
                 self._send_notifications(results, report_type)
         

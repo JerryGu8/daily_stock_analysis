@@ -4669,16 +4669,18 @@ class GeminiAnalyzer:
         code: str, 
         name: str
     ) -> AnalysisResult:
-        """从纯文本响应中尽可能提取分析信息"""
+        """从非空纯文本响应中尽可能提取分析信息并标记为降级结果。"""
         report_language = normalize_report_language(
             getattr(self._get_runtime_config(), "report_language", "zh")
         )
+        normalized_text = (response_text or "").strip()
+        has_text_result = bool(normalized_text)
         # 尝试识别关键词来判断情绪
         sentiment_score = 50
         trend = localize_trend_prediction('震荡', report_language)
         advice = localize_operation_advice('持有', report_language)
         
-        text_lower = response_text.lower()
+        text_lower = normalized_text.lower()
         
         # 简单的情绪识别
         positive_keywords = ['看多', '买入', '上涨', '突破', '强势', '利好', '加仓', 'bullish', 'buy']
@@ -4700,8 +4702,8 @@ class GeminiAnalyzer:
         else:
             decision_type = 'hold'
         
-        # 截取前500字符作为摘要
-        summary = response_text[:500] if response_text else _localized_text(
+        # 报告正文保留最多 4000 字符；完整原文仍保存在 raw_response 中。
+        summary = normalized_text[:4000] if has_text_result else _localized_text(
             report_language, en='No analysis result', zh='无分析结果', ko='분석 결과 없음')
         
         result = AnalysisResult(
@@ -4726,8 +4728,12 @@ class GeminiAnalyzer:
                 ko='결과가 부정확할 수 있습니다. 다른 정보와 교차 확인하세요.',
             ),
             raw_response=response_text,
-            success=False,
-            error_message='LLM response is not valid JSON; analysis result will not be persisted',
+            success=has_text_result,
+            error_message=(
+                'LLM response used text fallback after invalid JSON'
+                if has_text_result
+                else 'LLM response is empty after invalid JSON'
+            ),
             report_language=report_language,
         )
         return populate_decision_action_fields(result, align_with_score=False)

@@ -2549,6 +2549,32 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         ],
         "warning_codes": [],
     },
+    "NOTIFICATION_BATCH_SIZE": {
+        "title": "Notification Batch Size",
+        "description": "Send every N successful analysis results; 0 sends one final aggregate report.",
+        "category": "notification",
+        "data_type": "integer",
+        "ui_control": "number",
+        "is_sensitive": False,
+        "is_required": False,
+        "is_editable": True,
+        "default_value": "0",
+        "options": [],
+        "validation": {"min": 0, "max": 100},
+        "display_order": 54,
+        "help_key": "settings.notification.NOTIFICATION_BATCH_SIZE",
+        "examples": [
+            "NOTIFICATION_BATCH_SIZE=0",
+            "NOTIFICATION_BATCH_SIZE=2",
+        ],
+        "docs": [
+            {
+                "label": "完整指南：环境变量完整列表",
+                "href": "https://github.com/ZhuLinsen/daily_stock_analysis/blob/main/docs/full-guide.md#环境变量完整列表",
+            },
+        ],
+        "warning_codes": [],
+    },
     "REPORT_TYPE": {
         "title": "Report Type",
         "description": "Report format: 'simple' (concise), 'full' (detailed), or 'brief' (3-5 sentences).",

@@ -156,6 +156,30 @@ class TestPipelineSingleStockNotify(unittest.TestCase):
             cooldown_key="report:single:600519:brief",
         )
 
+    def test_run_batch_notify_sends_every_two_successes_and_remainder(self):
+        pipeline = self._build_batch_pipeline()
+        pipeline.fetcher_manager.prefetch_daily_klines.return_value = 0
+        pipeline.fetcher_manager.prefetch_realtime_quotes.return_value = 0
+        pipeline.config.single_stock_notify = False
+        pipeline.config.notification_batch_size = 2
+        pipeline.config.stock_list = ["AAPL", "MSFT", "NVDA", "AMD", "GOOG"]
+        pipeline.process_single_stock = MagicMock(
+            side_effect=lambda code, **_kwargs: _make_result(code)
+        )
+
+        results = pipeline.run(
+            stock_codes=list(pipeline.config.stock_list),
+            dry_run=False,
+            send_notification=True,
+        )
+
+        self.assertEqual(len(results), 5)
+        batch_calls = pipeline._send_notifications.call_args_list
+        self.assertEqual([len(call.args[0]) for call in batch_calls], [2, 2, 1])
+        sent_codes = [result.code for call in batch_calls for result in call.args[0]]
+        self.assertCountEqual(sent_codes, pipeline.config.stock_list)
+        pipeline._save_local_report.assert_called_once()
+
     def test_process_single_stock_updates_saved_diagnostics_after_notification(self):
         pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
         pipeline.fetch_and_save_stock_data = MagicMock(return_value=(True, None))

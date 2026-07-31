@@ -2393,20 +2393,22 @@ class TestAnalyzerGenerateText:
         assert "贵州茅台" not in usage_arg["known_dynamic_marker_positions"]
         assert "2026-06-19" not in usage_arg["known_dynamic_marker_positions"]
 
-    def test_parse_response_non_json_returns_failure(self):
-        """_parse_response must return success=False when LLM output is not valid JSON."""
+    def test_parse_response_non_json_preserves_text_result(self):
+        """Non-empty LLM text remains available as a degraded successful result."""
         analyzer = self._make_analyzer()
         analyzer._config_override = SimpleNamespace(report_language="zh")
 
         from src.analyzer import GeminiAnalyzer
 
         result = GeminiAnalyzer._parse_response(analyzer, "这是一段纯文本分析，没有 JSON。", "600519", "贵州茅台")
-        assert result.success is False
+        assert result.success is True
         assert result.error_message is not None
+        assert "纯文本分析" in result.analysis_summary
+        assert result.raw_response == "这是一段纯文本分析，没有 JSON。"
         assert result.code == "600519"
 
-    def test_parse_response_malformed_json_returns_failure(self):
-        """_parse_response must return success=False when JSON extraction fails."""
+    def test_parse_response_malformed_json_preserves_text_result(self):
+        """Malformed JSON falls back to the non-empty model text."""
         analyzer = self._make_analyzer()
         analyzer._config_override = SimpleNamespace(report_language="zh")
 
@@ -2414,8 +2416,19 @@ class TestAnalyzerGenerateText:
 
         malformed = "Here is the analysis: {broken json content without closing"
         result = GeminiAnalyzer._parse_response(analyzer, malformed, "AAPL", "Apple")
-        assert result.success is False
+        assert result.success is True
         assert result.error_message is not None
+        assert malformed in result.analysis_summary
+
+    def test_parse_response_empty_text_remains_failure(self):
+        analyzer = self._make_analyzer()
+        analyzer._config_override = SimpleNamespace(report_language="zh")
+
+        from src.analyzer import GeminiAnalyzer
+
+        result = GeminiAnalyzer._parse_response(analyzer, "   ", "AAPL", "Apple")
+        assert result.success is False
+        assert "empty" in result.error_message
 
     def test_parse_response_valid_json_returns_success(self):
         """_parse_response must return success=True when LLM output contains valid JSON."""
