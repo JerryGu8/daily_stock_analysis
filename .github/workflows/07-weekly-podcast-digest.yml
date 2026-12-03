@@ -1,0 +1,102 @@
+name: 每周播客投研学习
+
+on:
+  schedule:
+    # 北京时间每周日 20:00 汇总本周播客观点与策略优化建议。
+    - cron: '0 20 * * 0'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      days:
+        description: '回看最近多少天的单集'
+        required: false
+        default: '7'
+        type: string
+      dry_run:
+        description: '仅在日志中预览周报，不推送钉钉'
+        required: false
+        default: false
+        type: boolean
+      force:
+        description: '忽略已收录去重，强制重新汇总'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-podcast-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: 安装轻量依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install "requests>=2.31.0" "PyYAML>=6.0" "pandas>=2.0.0"
+
+      - name: 恢复播客收录去重状态
+        uses: actions/cache/restore@v4
+        with:
+          path: data/podcast_digest
+          key: podcast-digest-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            podcast-digest-${{ runner.os }}-
+
+      - name: 汇总本周播客并推送钉钉
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_API_KEYS: ${{ secrets.DEEPSEEK_API_KEYS }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
+          DINGTALK_WEBHOOK_URL: ${{ secrets.DINGTALK_WEBHOOK_URL }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          STOCK_LIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          US_WATCHLIST: ${{ vars.US_WATCHLIST || secrets.US_WATCHLIST }}
+          PODCAST_STATE_DIR: data/podcast_digest
+          DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.days || '7' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        run: |
+          ARGS=(--days "$DAYS")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ "$FORCE_RUN" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          python scripts/podcast_weekly_digest.py "${ARGS[@]}"
+
+      - name: 保存播客收录去重状态
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/podcast_digest
+          key: podcast-digest-${{ runner.os }}-${{ github.run_id }}
+
+      - name: 上传本周播客笔记
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: podcast-digest-${{ github.run_number }}
+          path: data/podcast_digest/latest_insights.md
+          if-no-files-found: ignore
+          retention-days: 90

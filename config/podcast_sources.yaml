@@ -1,0 +1,35 @@
+# 每周播客投研学习订阅清单（由 .github/workflows/07-weekly-podcast-digest.yml 读取）
+# 中英文节目均会自动由 DeepSeek 翻译并提炼为中文大白话周报与策略建议。
+# 新增节目只需按同样格式追加；apple_id 可通过 Apple Podcasts 链接中的 id 后数字获取。
+
+shows:
+  # --- 中文投研/科技播客 ---
+  - name: 晚点聊 LateTalk
+    apple_id: 1564877433
+    rss_url: https://feeds.fireside.fm/latetalk/rss
+    focus: AI产业链、中美科技与算力政策、大厂商业动态
+
+  - name: 非共识的20分钟
+    apple_id: 6802156175
+    focus: 美股深度复盘、芯片与消费轮动、宏观利率与反共识视角
+
+  - name: The Wanderers 流浪者
+    apple_id: 1717542926
+    focus: A股/美股周期复盘、科技与宏观博弈、仓位与情绪节奏
+
+  # --- 英文财经/科技播客（自动翻译提炼为中文） ---
+  - name: 1000x
+    apple_id: 1791150637
+    focus: 华尔街交易员对谈、美股大盘与AI集中度、半导体与宏观周期
+
+  - name: BG2Pod (Brad Gerstner & Bill Gurley)
+    apple_id: 1727278168
+    focus: 硅谷顶级公开市场与一级投资人、AI算力资本开支、芯片与企业软件
+
+  - name: Odd Lots (Bloomberg)
+    apple_id: 1056200096
+    focus: 彭博王牌宏观、美联储利率、中美关系、市场结构与资金流向
+
+  - name: Invest Like the Best
+    apple_id: 1154105909
+    focus: 优质企业基本面、商业模式护城河与长期稳健投资框架
