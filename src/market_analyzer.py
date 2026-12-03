@@ -1574,9 +1574,10 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
 Output the report content directly, no extra commentary.
 """
 
-        # brief 模式：面向钉钉/移动端的精简结构化大盘速报（约300-400字，每条1-2句大白话）
+        # 默认（brief/simple）走面向钉钉/移动端的精简结构化大盘速报（约300-400字，每条1-2句大白话）；
+        # 仅当显式设置 REPORT_TYPE=full 时才输出旧版长篇多章节复盘。
         report_type = str(getattr(self.config, "report_type", "") or "").strip().lower()
-        if report_type == "brief" and review_language != "en":
+        if report_type != "full" and review_language != "en":
             return f"""你是给稳健投资者写简报的{self._get_market_scope_name('zh')}分析师。请根据以下数据输出**结构清晰、简单明了**的复盘：
 
 【要求】
