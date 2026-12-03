@@ -40,8 +40,10 @@ A 股开盘自选筛选与美股机会扫描都不逐只调用 AI，而是采用
 
 | 名称 | 用途 |
 |---|---|
-| `OPENAI_API_KEY` | 当前 OpenAI-compatible 服务的 API Key，例如 DeepSeek 或 Kimi |
-| `WECHAT_WEBHOOK_URL` | 企业微信群机器人地址；全部开盘报告和小时候选都使用 |
+| `DEEPSEEK_API_KEY`（或 `OPENAI_API_KEY`） | DeepSeek 或 OpenAI-compatible 服务的 API Key |
+| `DINGTALK_WEBHOOK_URL` | 钉钉群自定义机器人 Webhook 地址（推荐，全部报告与异动提醒共用） |
+| `DINGTALK_SECRET` | 钉钉机器人加签密钥（开启“加签”安全设置时必填） |
+| `WECHAT_WEBHOOK_URL` | 企业微信群机器人地址（可选，与钉钉二选一或同时推送） |
 
 模型服务还需要以下 Repository variables：
 

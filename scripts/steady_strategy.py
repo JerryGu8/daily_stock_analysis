@@ -13,12 +13,17 @@ can import it directly.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import math
 import os
+import time
 from dataclasses import dataclass
 from typing import Mapping, Sequence
+from urllib.parse import quote_plus, urlparse
 
 import pandas as pd
 import requests
@@ -417,3 +422,106 @@ def format_intraday_alert_lines(alerts: Sequence[IntradayAlert]) -> list[str]:
         lines.append(f"> 👉 建议：{alert.action_hint}")
         lines.append("")
     return lines
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    suffix = "\n> 内容较长，已截断。".encode("utf-8")
+    return encoded[: max_bytes - len(suffix)].decode("utf-8", errors="ignore") + suffix.decode("utf-8")
+
+
+def send_dingtalk_markdown(
+    webhook_url: str,
+    message: str,
+    *,
+    title: str = "股票稳健观察",
+    secret: str = "",
+    timeout_seconds: float = 20.0,
+    session: requests.Session | None = None,
+) -> None:
+    """Send a Markdown message to a DingTalk custom robot webhook."""
+    parsed = urlparse(webhook_url)
+    if parsed.scheme != "https" or parsed.hostname != "oapi.dingtalk.com":
+        raise ValueError("DINGTALK_WEBHOOK_URL 必须是钉钉 oapi.dingtalk.com 的 HTTPS 地址")
+
+    url = webhook_url
+    clean_secret = (secret or "").strip()
+    if clean_secret:
+        timestamp = str(round(time.time() * 1000))
+        string_to_sign = f"{timestamp}\n{clean_secret}".encode("utf-8")
+        digest = hmac.new(clean_secret.encode("utf-8"), string_to_sign, digestmod=hashlib.sha256).digest()
+        sign = quote_plus(base64.b64encode(digest))
+        sep = "&" if "?" in url else "?"
+        url = f"{url}{sep}timestamp={timestamp}&sign={sign}"
+
+    client = session or requests.Session()
+    payload = {
+        "msgtype": "markdown",
+        "markdown": {
+            "title": (title or "股票稳健观察")[:100],
+            "text": _truncate_utf8(message, 19000),
+        },
+    }
+    try:
+        response = client.post(url, json=payload, timeout=timeout_seconds)
+    except requests.RequestException as exc:
+        raise RuntimeError(f"钉钉请求失败: {type(exc).__name__}") from exc
+    if response.status_code != 200:
+        raise RuntimeError(f"钉钉请求失败: HTTP {response.status_code}")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise RuntimeError("钉钉返回了无法解析的响应") from exc
+    if int(body.get("errcode", -1)) != 0:
+        raise RuntimeError(
+            f"钉钉拒绝消息: errcode={body.get('errcode')}, errmsg={body.get('errmsg', 'unknown')}"
+        )
+
+
+def send_markdown_notification(
+    message: str,
+    *,
+    title: str = "股票稳健观察",
+    wechat_sender=None,
+    timeout_seconds: float = 20.0,
+    session: requests.Session | None = None,
+) -> list[str]:
+    """Send to configured DingTalk and/or WeCom webhooks; return succeeded channels."""
+    dingtalk_url = (os.getenv("DINGTALK_WEBHOOK_URL") or "").strip()
+    dingtalk_secret = (os.getenv("DINGTALK_SECRET") or "").strip()
+    wechat_url = (os.getenv("WECHAT_WEBHOOK_URL") or "").strip()
+
+    if not dingtalk_url and not wechat_url:
+        raise RuntimeError("缺少 DINGTALK_WEBHOOK_URL 或 WECHAT_WEBHOOK_URL，无法发送推送")
+
+    sent: list[str] = []
+    errors: list[str] = []
+
+    if dingtalk_url:
+        try:
+            send_dingtalk_markdown(
+                dingtalk_url,
+                message,
+                title=title,
+                secret=dingtalk_secret,
+                timeout_seconds=timeout_seconds,
+                session=session,
+            )
+            sent.append("钉钉")
+        except Exception as exc:
+            LOGGER.error("钉钉推送失败: %s", exc)
+            errors.append(f"钉钉: {exc}")
+
+    if wechat_url and wechat_sender is not None:
+        try:
+            wechat_sender(wechat_url, message)
+            sent.append("企业微信")
+        except Exception as exc:
+            LOGGER.error("企业微信推送失败: %s", exc)
+            errors.append(f"企业微信: {exc}")
+
+    if not sent:
+        raise RuntimeError("全部通知渠道发送失败: " + "; ".join(errors))
+    return sent

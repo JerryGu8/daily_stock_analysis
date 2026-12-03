@@ -51,6 +51,7 @@ from scripts.steady_strategy import (
     plain_reasons,
     plain_valuation_note,
     regime_header,
+    send_markdown_notification,
     summarize_catalyst_plain,
 )
 
@@ -901,10 +902,11 @@ def run(args: argparse.Namespace) -> int:
         LOGGER.info("dry-run 完成，未发送消息，也未写入当日提醒记录")
         return 0
 
-    webhook_url = os.getenv("WECHAT_WEBHOOK_URL", "").strip()
-    if not webhook_url:
-        raise RuntimeError("缺少 WECHAT_WEBHOOK_URL，无法发送企业微信")
-    send_wechat_markdown(webhook_url, message)
+    channels = send_markdown_notification(
+        message,
+        title="美股稳健机会与异动",
+        wechat_sender=send_wechat_markdown,
+    )
 
     sent_at = now.isoformat()
     mark_alerted(state, enriched_candidates, market_date=market_date, sent_at=sent_at)
@@ -918,7 +920,8 @@ def run(args: argparse.Namespace) -> int:
         day_alerts[WEAK_ALERT_KEY] = {"sent_at": sent_at, "regime": regime.level}
     save_state(state_path, state)
     LOGGER.info(
-        "企业微信推送成功：候选=%d，异动=%d",
+        "%s推送成功：候选=%d，异动=%d",
+        "/".join(channels),
         len(enriched_candidates),
         len(enriched_alerts),
     )

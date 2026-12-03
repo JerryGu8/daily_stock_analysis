@@ -15,6 +15,7 @@ from scripts.steady_strategy import (
     REGIME_GOOD,
     REGIME_WEAK,
     classify_regime,
+    send_dingtalk_markdown,
 )
 
 
@@ -143,3 +144,44 @@ def test_detect_intraday_alert_and_catalyst_rendering():
     )
     assert "盘中异动提醒" in msg
     assert "股东减持公告" in msg
+
+
+def test_send_dingtalk_markdown_signs_and_rejects_other_hosts():
+    captured = {}
+
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"errcode": 0, "errmsg": "ok"}
+
+    class _Session:
+        def post(self, url, *, json, timeout):
+            captured["url"] = url
+            captured["json"] = json
+            assert timeout == 20.0
+            return _Resp()
+
+    send_dingtalk_markdown(
+        "https://oapi.dingtalk.com/robot/send?access_token=testtoken",
+        "# 测试标题\n正文",
+        title="A股稳健观察",
+        secret="SECtestsecret",
+        session=_Session(),
+    )
+    assert "timestamp=" in captured["url"]
+    assert "sign=" in captured["url"]
+    assert captured["json"]["msgtype"] == "markdown"
+    assert captured["json"]["markdown"]["title"] == "A股稳健观察"
+
+    try:
+        send_dingtalk_markdown(
+            "https://example.com/robot/send",
+            "hi",
+            session=_Session(),
+        )
+    except ValueError as exc:
+        assert "钉钉" in str(exc)
+    else:
+        raise AssertionError("non-DingTalk host should be rejected")
