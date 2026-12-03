@@ -33,3 +33,9 @@ shows:
   - name: Invest Like the Best
     apple_id: 1154105909
     focus: 优质企业基本面、商业模式护城河与长期稳健投资框架
+
+# 不想被推荐的节目关键词或名称（如短资讯、泛闲聊）
+exclude_shows:
+  - 声动早咖啡
+  - 知行小酒馆
+

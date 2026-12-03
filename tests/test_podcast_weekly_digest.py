@@ -10,6 +10,8 @@ from scripts.podcast_weekly_digest import (
     Episode,
     PodcastShow,
     collect_recent_episodes,
+    discover_top_podcasts,
+    load_exclude_keywords,
     load_shows,
     synthesize_weekly_digest,
 )
@@ -110,3 +112,48 @@ def test_synthesize_weekly_digest_uses_llm_and_falls_back(monkeypatch) -> None:
     assert captured["url"] == "https://api.deepseek.com/v1/chat/completions"
     assert captured["model"] == "deepseek-chat"
     assert "消费防御更稳" in result
+
+
+def test_discover_top_podcasts_filters_short_and_excluded_shows() -> None:
+    excludes = load_exclude_keywords(DEFAULT_CONFIG_PATH)
+    assert "声动早咖啡" in excludes
+    assert "知行小酒馆" in excludes
+
+    class _ChartResp:
+        def __init__(self, payload: dict) -> None:
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return self._payload
+
+    class _Session:
+        def get(self, url: str, params=None, **_kwargs) -> _ChartResp:
+            if "toppodcasts" in url:
+                return _ChartResp(
+                    {
+                        "feed": {
+                            "entry": [
+                                {"id": {"attributes": {"im:id": "1"}}, "im:name": {"label": "声动早咖啡"}, "im:artist": {"label": "A"}},
+                                {"id": {"attributes": {"im:id": "2"}}, "im:name": {"label": "15分钟短新闻"}, "im:artist": {"label": "B"}},
+                                {"id": {"attributes": {"im:id": "3"}}, "im:name": {"label": "深度商业长访谈"}, "im:artist": {"label": "C"}},
+                            ]
+                        }
+                    }
+                )
+            pid = int((params or {}).get("id", 0))
+            ms = 15 * 60_000 if pid == 2 else 65 * 60_000
+            return _ChartResp({"results": [{"wrapperType": "podcastEpisode", "trackTimeMillis": ms}]})
+
+    picks = discover_top_podcasts(
+        exclude_ids=set(),
+        exclude_keywords=excludes,
+        min_avg_minutes=35.0,
+        max_candidates=4,
+        session=_Session(),
+    )
+    assert len(picks) == 1
+    assert picks[0].name == "深度商业长访谈"
+    assert picks[0].avg_minutes == 65.0
