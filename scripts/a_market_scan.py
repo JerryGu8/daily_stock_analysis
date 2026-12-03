@@ -268,54 +268,53 @@ def score_stock(
     )
     pe_ratio = float(pe_raw) if pe_raw is not None and _finite(pe_raw) else None
 
-    # Hard gates: no falling knives (不盲目抄底) and no chasing highs (不追高).
+    # Hard gates: no falling knives (不盲目抄底), no chasing highs (不追高),
+    # no wild volatility, no intraday plunge buys, and no loss-making / extreme-PE stocks.
     if price < ma60:
         return None
-    if dist_ma20 > 0.08 or return_5d > 0.10 or return_20d > 0.25:
+    if dist_ma20 > 0.06 or return_5d > 0.08 or return_20d > 0.22:
         return None
-    if return_20d < -0.10:
+    if return_20d < -0.08:
         return None
-    if change_pct is not None and change_pct > 5.0:
+    if volatility_20d > 0.55:
+        return None
+    if change_pct is not None and (change_pct > 5.0 or change_pct < -3.0):
+        return None
+    if pe_ratio is not None and (pe_ratio <= 0 or pe_ratio > 80.0):
         return None
 
+    # 4 clean, non-overlapping dimensions (total 100 pts):
+    # 1) Trend (30), 2) Position near MA20 (30), 3) Gentle momentum (20), 4) Calmness & volume (20)
     score = 0
     if ma20 > ma60:
         score += 20
     if price >= ma20:
-        score += 15
-    elif dist_ma20 >= -0.03:
-        score += 12
-    elif dist_ma20 >= -0.05:
-        score += 6
+        score += 10
 
     if -0.03 <= dist_ma20 <= 0.03:
-        score += 25
-    elif -0.05 <= dist_ma20 < -0.03 or 0.03 < dist_ma20 <= 0.05:
-        score += 16
-    elif 0.05 < dist_ma20 <= 0.08:
-        score += 8
+        score += 30
+    elif -0.05 <= dist_ma20 < -0.03 or 0.03 < dist_ma20 <= 0.06:
+        score += 18
 
     if 0.0 <= return_20d <= 0.12:
         score += 12
     elif 0.12 < return_20d <= 0.20 or -0.05 <= return_20d < 0.0:
         score += 6
 
-    if -0.03 <= return_5d <= 0.05:
+    if -0.02 <= return_5d <= 0.05:
         score += 8
-    elif -0.06 <= return_5d < -0.03 or 0.05 < return_5d <= 0.10:
+    elif -0.05 <= return_5d < -0.02 or 0.05 < return_5d <= 0.08:
         score += 4
 
     if volatility_20d <= 0.30:
-        score += 20
+        score += 15
     elif volatility_20d <= 0.45:
-        score += 12
-    elif volatility_20d <= 0.60:
+        score += 10
+    elif volatility_20d <= 0.55:
         score += 5
 
     if volume_ratio is not None and 1.0 <= volume_ratio <= 2.5:
         score += 5
-    if change_pct is not None and change_pct < -4.0:
-        score -= 15
 
     reasons = plain_reasons(
         trend_up=(ma20 > ma60 and price >= ma60),

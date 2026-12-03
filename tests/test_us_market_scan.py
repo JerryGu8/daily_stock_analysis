@@ -327,3 +327,27 @@ def test_defensive_valuation_and_capex_stress_guardrails() -> None:
     assert "纪律拦截" in msg
     assert "COST" in msg
     assert "AMD" in msg
+
+
+def test_leveraged_etf_uses_higher_intraday_alert_threshold() -> None:
+    index = pd.date_range("2025-11-01", periods=10, freq="B")
+    daily = {"SOXL": pd.DataFrame({"Close": [30.0] * 10}, index=index)}
+    # -5% is routine noise for 3x leveraged ETF -> no spam alert
+    mild_intraday = {
+        "SOXL": pd.DataFrame(
+            {"Close": [28.5]},
+            index=[pd.Timestamp("2026-12-03 11:00", tz="America/New_York")],
+        )
+    }
+    assert detect_us_intraday_alerts(daily, mild_intraday, watchlist=["SOXL"]) == []
+
+    # -10% is a real anomaly -> alerts
+    sharp_intraday = {
+        "SOXL": pd.DataFrame(
+            {"Close": [27.0]},
+            index=[pd.Timestamp("2026-12-03 11:00", tz="America/New_York")],
+        )
+    }
+    alerts = detect_us_intraday_alerts(daily, sharp_intraday, watchlist=["SOXL"])
+    assert len(alerts) == 1
+    assert alerts[0].symbol == "SOXL"

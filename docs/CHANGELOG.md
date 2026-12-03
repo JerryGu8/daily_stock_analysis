@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > For user-friendly release highlights, see the [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases) page.
 
 ## [Unreleased]
+- [改进] 精简并统一 A/美股稳健策略口径：停用 `05-us-watchlist-open.yml` 每日定时（保留手动触发）；A 股开盘分析延后至 09:50 并修正默认红涨绿跌；统一 A/美股不追高（+6%）与波动率上限（55%），A 股新增当日跌超 -3% 与亏损/高估（PE ≤ 0 或 > 80x）拦截并消除均线重复计分；美股 3 倍杠杆 ETF 自动放宽异动阈值防刷屏。
 - [改进] 提升每周播客周报 DeepSeek 生成上限（`max_tokens: 4096`）避免长笔记截断；美股稳健扫描新增防御消费远期 PE 上限护栏（`US_DEFENSIVE_MAX_FORWARD_PE=40`）与云商 CapEx 压力测试开关（`CAPEX_STRESS_ALERT`）。
 - [新功能] 新增每周播客投研学习与策略建议工作流（`07-weekly-podcast-digest.yml`、`scripts/podcast_weekly_digest.py`、`config/podcast_sources.yaml`），默认收录中英文 7 档投研/科技播客（《晚点聊》《非共识的20分钟》《The Wanderers 流浪者》《1000x》《BG2Pod》《Odd Lots》《Invest Like the Best》），每周日晚 20:00 自动用 DeepSeek 提炼观点、对照自选池并推送钉钉。
 - [改进] 优化大盘分析 `brief` 模板与稳健/异动推送结构（每条 1–2 句精炼大白话），并新增近 5 日连贯性、跨日价格追踪、近期大跌及疑似控盘/异常放量滞涨痕迹提示。

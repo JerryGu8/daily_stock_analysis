@@ -94,6 +94,9 @@ AI_COMPUTE_INDUSTRY_KEYWORDS = (
     "computer hardware",
     "electronic components",
 )
+LEVERAGED_ETFS = frozenset(
+    {"SOXL", "SOXS", "TQQQ", "SQQQ", "UPRO", "SPXL", "QLD", "SSO", "NVDU", "NVDL", "TSLL"}
+)
 OEF_HOLDINGS_URL = (
     "https://www.ishares.com/us/products/239723/"
     "ishares-s-p-100-etf/latest-holdings.csv"
@@ -425,6 +428,8 @@ def detect_us_intraday_alerts(
         change_pct = (latest / prev_close - 1.0) * 100.0
         is_wl = ticker in watchlist_set
         threshold = watchlist_move_pct if is_wl else sp100_move_pct
+        if ticker in LEVERAGED_ETFS:
+            threshold = max(threshold * 2.0, 9.0)
         if abs(change_pct) < threshold:
             continue
 
@@ -515,7 +520,7 @@ def score_ticker(
     # Hard gates: no falling knives (不盲目抄底), no chasing highs (不追高), no wild swings.
     if price < sma200 or price < sma50:
         return None
-    if dist_sma20 > 0.08 or return_5d > 0.08 or return_20d > 0.22:
+    if dist_sma20 > 0.06 or return_5d > 0.08 or return_20d > 0.22:
         return None
     if return_20d < -0.08:
         return None
@@ -532,10 +537,8 @@ def score_ticker(
 
     if -0.03 <= dist_sma20 <= 0.03:
         score += 25
-    elif -0.05 <= dist_sma20 < -0.03 or 0.03 < dist_sma20 <= 0.05:
+    elif -0.05 <= dist_sma20 < -0.03 or 0.03 < dist_sma20 <= 0.06:
         score += 16
-    elif 0.05 < dist_sma20 <= 0.08:
-        score += 8
 
     if 0.0 <= return_20d <= 0.12:
         score += 12

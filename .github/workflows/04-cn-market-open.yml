@@ -2,8 +2,8 @@ name: A股开盘大盘与机会
 
 on:
   schedule:
-    # A 股开盘 5 分钟后运行。
-    - cron: '35 9 * * 1-5'
+    # A 股开盘 20 分钟后运行（09:50），避免 09:35 免费数据源盘面汇总/涨跌家数未更新为空。
+    - cron: '50 9 * * 1-5'
       timezone: Asia/Shanghai
   workflow_dispatch:
     inputs:
@@ -76,7 +76,7 @@ jobs:
 
           MARKET_REVIEW_ENABLED: 'true'
           MARKET_REVIEW_REGION: 'cn'
-          MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
+          MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'red_up' }}
           TRADING_DAY_CHECK_ENABLED: 'true'
           REPORT_LANGUAGE: ${{ vars.REPORT_LANGUAGE || secrets.REPORT_LANGUAGE || 'zh' }}
           REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'brief' }}

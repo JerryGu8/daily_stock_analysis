@@ -1,10 +1,8 @@
 name: 美股开盘自选分析
 
 on:
-  schedule:
-    # 大盘任务后 5 分钟启动，避免两个 LLM 任务同时抢占额度。
-    - cron: '40 9 * * 1-5'
-      timezone: America/New_York
+  # 已停用每日定时推送（避免与 03-us-hourly-scan 稳健纪律冲突及每天 8–10 条消息刷屏）；
+  # 保留手动触发入口，按需对 US_WATCHLIST 做逐只深度 AI 复盘。
   workflow_dispatch:
     inputs:
       force_run:

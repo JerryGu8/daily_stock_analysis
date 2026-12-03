@@ -64,6 +64,44 @@ def test_score_stock_rejects_chasing_high_and_falling_knife():
     )
     assert falling_knife is None
 
+    # Intraday plunge (>3% drop), loss-making / extreme PE, and wild volatility are rejected
+    plunge = score_stock(
+        "600003",
+        "急跌股",
+        uptrend,
+        SimpleNamespace(price=12.2, change_pct=-3.5, volume_ratio=1.5, pe_ratio=20.0, source=None),
+        source="test",
+    )
+    assert plunge is None
+
+    loss_making = score_stock(
+        "600004",
+        "亏损股",
+        uptrend,
+        SimpleNamespace(price=12.2, change_pct=0.5, volume_ratio=1.5, pe_ratio=-12.0, source=None),
+        source="test",
+    )
+    assert loss_making is None
+
+    extreme_pe = score_stock(
+        "600005",
+        "高估股",
+        uptrend,
+        SimpleNamespace(price=12.2, change_pct=0.5, volume_ratio=1.5, pe_ratio=120.0, source=None),
+        source="test",
+    )
+    assert extreme_pe is None
+
+    wild = [10.0 * (1.06 if i % 2 == 0 else 0.95) for i in range(80)]
+    wild_stock = score_stock(
+        "600006",
+        "高波股",
+        pd.DataFrame({"close": wild}),
+        SimpleNamespace(price=wild[-1], change_pct=0.5, volume_ratio=1.5, pe_ratio=20.0, source=None),
+        source="test",
+    )
+    assert wild_stock is None
+
 
 def test_classify_regime_detects_good_and_weak():
     up = pd.Series([100.0 + i * 0.4 for i in range(80)])
