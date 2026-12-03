@@ -277,27 +277,26 @@ def summarize_catalyst_plain(
     gracefully falls back to showing the cleaned headlines and fundamental note.
     """
     fallback = _fallback_catalyst_context(headlines, fundamental)
-    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not api_key:
-        keys = (os.getenv("OPENAI_API_KEYS") or "").strip()
-        if keys:
-            api_key = keys.split(",")[0].strip()
-    base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
-    model = (os.getenv("OPENAI_MODEL") or "").strip()
+    endpoints: list[tuple[str, str, str]] = []
+    ds_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
+    if not ds_key:
+        ds_keys = (os.getenv("DEEPSEEK_API_KEYS") or "").strip()
+        if ds_keys:
+            ds_key = ds_keys.split(",")[0].strip()
+    if ds_key:
+        endpoints.append((ds_key, "https://api.deepseek.com/v1", "deepseek-chat"))
 
-    # Fall back directly to DeepSeek if OPENAI_* is not configured.
-    if not api_key or not model:
-        ds_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
-        if not ds_key:
-            ds_keys = (os.getenv("DEEPSEEK_API_KEYS") or "").strip()
-            if ds_keys:
-                ds_key = ds_keys.split(",")[0].strip()
-        if ds_key:
-            api_key = ds_key
-            base_url = "https://api.deepseek.com/v1"
-            model = model or "deepseek-chat"
+    oa_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if not oa_key:
+        oa_keys = (os.getenv("OPENAI_API_KEYS") or "").strip()
+        if oa_keys:
+            oa_key = oa_keys.split(",")[0].strip()
+    oa_base = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
+    oa_model = (os.getenv("OPENAI_MODEL") or "").strip()
+    if oa_key and oa_model:
+        endpoints.append((oa_key, oa_base, oa_model))
 
-    if not api_key or not model:
+    if not endpoints:
         return fallback
 
     news_block = "\n".join(f"- {h.strip()}" for h in headlines if h and h.strip()) or "无最新新闻"
@@ -311,33 +310,34 @@ def summarize_catalyst_plain(
     )
 
     client = session or requests.Session()
-    try:
-        response = client.post(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "temperature": 0.2,
-                "max_tokens": 180,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=timeout_seconds,
-        )
-        response.raise_for_status()
-        data = response.json()
-        content = data["choices"][0]["message"]["content"]
-        parsed = _extract_json_block(content)
-        if parsed and parsed.get("catalyst"):
-            return CatalystContext(
-                catalyst=parsed["catalyst"],
-                fundamental=fundamental,
-                risk_note=parsed.get("risk_note", ""),
+    for api_key, base_url, model in endpoints:
+        try:
+            response = client.post(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "temperature": 0.2,
+                    "max_tokens": 180,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                timeout=timeout_seconds,
             )
-    except Exception as exc:
-        LOGGER.warning("消息催化大白话总结失败，回退为原标题展示: %s", exc)
+            response.raise_for_status()
+            data = response.json()
+            content = data["choices"][0]["message"]["content"]
+            parsed = _extract_json_block(content)
+            if parsed and parsed.get("catalyst"):
+                return CatalystContext(
+                    catalyst=parsed["catalyst"],
+                    fundamental=fundamental,
+                    risk_note=parsed.get("risk_note", ""),
+                )
+        except Exception as exc:
+            LOGGER.warning("消息催化总结调用 %s 失败: %s", model, exc)
     return fallback
 
 

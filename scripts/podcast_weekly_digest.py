@@ -337,24 +337,27 @@ def save_state(path: Path, state: Mapping[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _resolve_llm_credentials() -> tuple[str, str, str]:
-    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not api_key:
-        keys = (os.getenv("OPENAI_API_KEYS") or "").strip()
-        if keys:
-            api_key = keys.split(",")[0].strip()
-    base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
-    model = (os.getenv("OPENAI_MODEL") or "").strip()
+def _resolve_llm_endpoints() -> list[tuple[str, str, str]]:
+    """Return candidate (api_key, base_url, model) endpoints, prioritizing DeepSeek."""
+    endpoints: list[tuple[str, str, str]] = []
+    ds_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
+    if not ds_key:
+        ds_keys = (os.getenv("DEEPSEEK_API_KEYS") or "").strip()
+        if ds_keys:
+            ds_key = ds_keys.split(",")[0].strip()
+    if ds_key:
+        endpoints.append((ds_key, "https://api.deepseek.com/v1", "deepseek-chat"))
 
-    if not api_key or not model:
-        ds_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
-        if not ds_key:
-            ds_keys = (os.getenv("DEEPSEEK_API_KEYS") or "").strip()
-            if ds_keys:
-                ds_key = ds_keys.split(",")[0].strip()
-        if ds_key:
-            return ds_key, "https://api.deepseek.com/v1", model or "deepseek-chat"
-    return api_key, base_url, model
+    oa_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if not oa_key:
+        oa_keys = (os.getenv("OPENAI_API_KEYS") or "").strip()
+        if oa_keys:
+            oa_key = oa_keys.split(",")[0].strip()
+    oa_base = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
+    oa_model = (os.getenv("OPENAI_MODEL") or "").strip()
+    if oa_key and oa_model:
+        endpoints.append((oa_key, oa_base, oa_model))
+    return endpoints
 
 
 def _fallback_digest(
@@ -389,12 +392,12 @@ def synthesize_weekly_digest(
     a_watchlist: str = "",
     us_watchlist: str = "",
     discoveries: Sequence[DiscoveredPodcast] = (),
-    timeout_seconds: float = 45.0,
+    timeout_seconds: float = 90.0,
     session: requests.Session | None = None,
 ) -> str:
-    """Use DeepSeek/OpenAI-compatible LLM to distill podcast insights into strategy advice."""
-    api_key, base_url, model = _resolve_llm_credentials()
-    if not api_key or not model:
+    """Use DeepSeek/OpenAI-compatible LLM to write a BidClub-style high-density TL;DR digest."""
+    endpoints = _resolve_llm_endpoints()
+    if not endpoints:
         return _fallback_digest(episodes, now_cn, discoveries=discoveries)
 
     ep_blocks: list[str] = []
@@ -402,7 +405,7 @@ def synthesize_weekly_digest(
         date_s = ep.published_at.astimezone(SHANGHAI).strftime("%Y-%m-%d")
         ep_blocks.append(
             f"{idx}. 【{ep.show_name}】{ep.title}（{date_s}）\n"
-            f"内容简介：{ep.description[:1600]}"
+            f"内容简介：{ep.description[:1800]}"
         )
 
     discovery_block = "\n".join(
@@ -410,62 +413,66 @@ def synthesize_weekly_digest(
         for d in discoveries
     ) or "暂无新候选"
 
-    prompt = f"""你是服务于稳健型个人投资者（A股+美股，不追高、不盲目抄底、严格止损）的投研学习助手。
-请根据本周收录的播客节目，输出一份**结构清晰、简单明了、有1–2句大白话解释**的周度学习与策略优化简报（总字数控制在 500–750 字，禁止堆砌专业黑话和空话）：
+    prompt = f"""你是顶级买方投研编辑，专门把中英文投资/科技播客提炼成 **BidClub `TL;DR` 风格的高密度研究笔记**。
 
-用户当前自选池参考：
-- A股自选：{a_watchlist or '未提供'}
-- 美股自选：{us_watchlist or '未提供'}
+【写作风格要求（非常重要）】
+- **高密度、有数据、有观点、有人物和具体案例**，绝对不要写成泛泛的节目简介或空话！
+- 每条要点必须遵循这个结构：**先用 1 句加粗写出核心结论/关键数据。**紧接着用 **2–3 句**给出支撑细节（具体数字、公司/人物名字、因果逻辑、反共识判断）。
+- 英文播客必须全部翻译并用流畅专业的中文表达，避免生硬机翻，也不要堆砌晦涩金融黑话。
+- 面向稳健型投资者（A股+美股，不追高、不盲目抄底、严格止损）。
 
-本周收录播客：
+用户当前自选池：
+- A股：{a_watchlist or '未提供'}
+- 美股：{us_watchlist or '未提供'}
+
+本周收录播客（共 {len(episodes)} 期）：
 {chr(10).join(ep_blocks)}
 
-本周高口碑/高播放榜单未订阅候选（涵盖职场/商业/科技）：
+本周深度长播客新发现候选（均长≥35分钟）：
 {discovery_block}
 
-严格按以下 Markdown 结构输出：
+请严格按以下 Markdown 结构输出：
 
-### 🎧 本周播客投研学习｜{now_cn:%m-%d}
+### 🎧 本周播客深度 TL;DR｜{now_cn:%m-%d}（共{len(episodes)}期）
 
-**1. 本周收录（{len(episodes)}期）**
-- （逐条列出：【节目名】标题 + 一句话概括讲了什么）
+#### TL;DR 核心洞察（提炼 5–7 条最具信息量的硬核要点）
+- **（用1句话加粗写出核心论点或关键数据，括号注明来源节目）。**（紧跟2–3句具体事实、数据对比、嘉宾观点和底层逻辑展开）
+- ...
 
-**2. 核心风向与大白话启示**
-- （提炼 2–3 条最有价值的宏观/行业判断，每条 1–2 句大白话，说清逻辑和影响）
+#### 🎯 与你自选池的直接关联
+- **（点名受影响的行业或自选标的，如算力/半导体/消费/红利等）。**（用2句话说明本周播客观点对这些标的是利好验证还是风险警示）
 
-**3. 与你自选池的关联**
-- （明确指出哪些内容与上述 A 股/美股自选标的或对应板块相关，是偏利好还是风险提醒；若无直接关联如实说明）
+#### 🛠️ 给 DSA 稳健策略的 1–2 条改进建议
+- **（加粗具体建议）。**（用1–2句话说明为什么调、怎么落地）
 
-**4. 给 DSA 策略的 1–2 条优化建议**
-- （结合本周播客观点，给出具体可落地的稳健策略改进建议，例如仓位节奏、哪类风险需要警惕、哪些方向值得纳入观察池）
+#### ✨ 本周宝藏深度新播客推荐（从候选挑 1–2 档均长≥35分钟的）
+- **节目名**（分类｜均长约XX分钟｜ID `xxx`）— 1–2句说明其独特含金量和适合关注的方向。
 
-**5. 本周宝藏新播客推荐（从上面单期≥35分钟的深度长节目里挑 1–2 档最硬核的，拒绝短资讯/泛闲聊/鸡汤）**
-- （格式：**节目名**（分类｜均长约XX分钟｜ID `xxx`）— 1 句话说明为什么干货硬、适合职场/商业/投资听；看中了可随时加进订阅）
-
-> 以上由播客公开简介自动提炼，用于策略复盘参考，非投资建议。"""
+> 以上基于本周播客公开内容提炼，供投研复盘参考，非投资建议。"""
 
     client = session or requests.Session()
-    try:
-        resp = client.post(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "temperature": 0.3,
-                "max_tokens": 1300,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=timeout_seconds,
-        )
-        resp.raise_for_status()
-        content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
-        if content:
-            return content
-    except Exception as exc:
-        LOGGER.warning("播客周报 LLM 总结失败，回退为原摘要: %s", exc)
+    for api_key, base_url, model in endpoints:
+        try:
+            resp = client.post(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "temperature": 0.3,
+                    "max_tokens": 2200,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                timeout=timeout_seconds,
+            )
+            resp.raise_for_status()
+            content = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+            if content:
+                return content
+        except Exception as exc:
+            LOGGER.warning("播客周报调用 %s 失败: %s", model, exc)
     return _fallback_digest(episodes, now_cn, discoveries=discoveries)
 
 
