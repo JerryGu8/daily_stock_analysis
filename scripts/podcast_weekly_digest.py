@@ -392,7 +392,7 @@ def synthesize_weekly_digest(
     a_watchlist: str = "",
     us_watchlist: str = "",
     discoveries: Sequence[DiscoveredPodcast] = (),
-    timeout_seconds: float = 90.0,
+    timeout_seconds: float = 120.0,
     session: requests.Session | None = None,
 ) -> str:
     """Use DeepSeek/OpenAI-compatible LLM to write a BidClub-style high-density TL;DR digest."""
@@ -462,7 +462,7 @@ def synthesize_weekly_digest(
                 json={
                     "model": model,
                     "temperature": 0.3,
-                    "max_tokens": 2200,
+                    "max_tokens": 4096,
                     "messages": [{"role": "user", "content": prompt}],
                 },
                 timeout=timeout_seconds,

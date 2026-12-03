@@ -72,6 +72,8 @@ jobs:
           US_SCAN_MAX_ALERTS: ${{ vars.US_SCAN_MAX_ALERTS || '3' }}
           US_ALERT_WATCHLIST_MOVE_PCT: ${{ vars.US_ALERT_WATCHLIST_MOVE_PCT || '4.5' }}
           US_ALERT_SP100_MOVE_PCT: ${{ vars.US_ALERT_SP100_MOVE_PCT || '6.0' }}
+          US_DEFENSIVE_MAX_FORWARD_PE: ${{ vars.US_DEFENSIVE_MAX_FORWARD_PE || '40' }}
+          CAPEX_STRESS_ALERT: ${{ vars.CAPEX_STRESS_ALERT || 'false' }}
           US_SCAN_MIN_DOLLAR_VOLUME: ${{ vars.US_SCAN_MIN_DOLLAR_VOLUME || '50000000' }}
           US_SCAN_STATE_DIR: data/us_market_monitor
           US_SP100_DOWNLOAD_TIMEOUT: ${{ vars.US_SP100_DOWNLOAD_TIMEOUT || '20' }}

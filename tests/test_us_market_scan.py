@@ -11,11 +11,14 @@ import pandas as pd
 from scripts.steady_strategy import CatalystContext, REGIME_GOOD, REGIME_WEAK
 from scripts.us_market_scan import (
     Candidate,
+    USFundamentalMeta,
     _parse_ishares_holdings_csv,
     build_message,
     build_universe,
     detect_us_intraday_alerts,
     detect_us_regime,
+    enrich_us_alert_context,
+    evaluate_steady_guardrails,
     mark_alerted,
     normalize_ticker,
     parse_watchlist,
@@ -263,3 +266,64 @@ def test_send_wechat_markdown_uses_expected_payload_and_rejects_other_hosts() ->
         assert "企业微信" in str(exc)
     else:
         raise AssertionError("non-WeCom webhook host should be rejected")
+
+
+def test_defensive_valuation_and_capex_stress_guardrails() -> None:
+    cost_meta = USFundamentalMeta(
+        sector="Consumer Defensive",
+        industry="Discount Stores",
+        forward_pe=46.5,
+    )
+    block, extra = evaluate_steady_guardrails("COST", cost_meta, defensive_max_forward_pe=40.0)
+    assert block is not None
+    assert "远期PE 46.5x > 40x" in block
+    assert "只持有不加仓" in block
+    assert extra == ""
+
+    reasonable_cost = USFundamentalMeta(sector="Consumer Defensive", forward_pe=32.0)
+    block_ok, _ = evaluate_steady_guardrails("COST", reasonable_cost, defensive_max_forward_pe=40.0)
+    assert block_ok is None
+
+    amd_meta = USFundamentalMeta(sector="Technology", industry="Semiconductors", forward_pe=28.0)
+    block_normal, risk_normal = evaluate_steady_guardrails("AMD", amd_meta, capex_stress_alert=False)
+    assert block_normal is None
+    assert "CapEx指引" in risk_normal
+
+    block_stress, risk_stress = evaluate_steady_guardrails("AMD", amd_meta, capex_stress_alert=True)
+    assert block_stress is not None
+    assert "减半防守" in block_stress
+    assert "CapEx" in risk_stress
+
+    index = pd.date_range("2025-11-01", periods=10, freq="B")
+    daily = {"VRT": pd.DataFrame({"Close": [100.0] * 10}, index=index)}
+    intraday = {
+        "VRT": pd.DataFrame(
+            {"Close": [93.0]},
+            index=[pd.Timestamp("2026-12-03 11:00", tz="America/New_York")],
+        )
+    }
+    alert = detect_us_intraday_alerts(daily, intraday, watchlist=["VRT"])[0]
+    enriched_alert = enrich_us_alert_context(
+        alert,
+        daily=daily["VRT"],
+        meta=USFundamentalMeta(sector="Industrials", industry="Electrical Equipment"),
+        capex_stress_alert=True,
+    )
+    assert "不抄底/不补仓" in enriched_alert.action_hint
+    assert "减半防守" in enriched_alert.action_hint
+
+    msg = build_message(
+        [],
+        now_et=datetime(2026, 12, 3, 11, 0, tzinfo=ZoneInfo("America/New_York")),
+        universe_count=101,
+        scored_count=10,
+        watchlist_count=2,
+        universe_source="test",
+        regime=REGIME_GOOD,
+        hold_only_notes=[block, block_stress],
+        capex_stress_alert=True,
+    )
+    assert "CapEx 压力模式" in msg
+    assert "纪律拦截" in msg
+    assert "COST" in msg
+    assert "AMD" in msg

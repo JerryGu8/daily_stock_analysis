@@ -62,6 +62,38 @@ NEW_YORK = ZoneInfo("America/New_York")
 MARKET_PROXY_TICKER = "SPY"
 WEAK_ALERT_KEY = "__MARKET_WEAK__"
 ALERT_KEY_PREFIX = "__ALERT__"
+GUARD_KEY_PREFIX = "__GUARD__"
+
+DEFENSIVE_SECTORS = frozenset({"consumer defensive", "consumer staples", "utilities"})
+AI_COMPUTE_SEMI_TICKERS = frozenset(
+    {
+        "NVDA",
+        "AMD",
+        "AVGO",
+        "VRT",
+        "SOXL",
+        "MU",
+        "INTC",
+        "MRVL",
+        "SMCI",
+        "ARM",
+        "TSM",
+        "ASML",
+        "AMAT",
+        "LRCX",
+        "KLAC",
+        "QCOM",
+        "TXN",
+        "ANET",
+        "GEV",
+        "ETN",
+    }
+)
+AI_COMPUTE_INDUSTRY_KEYWORDS = (
+    "semiconductor",
+    "computer hardware",
+    "electronic components",
+)
 OEF_HOLDINGS_URL = (
     "https://www.ishares.com/us/products/239723/"
     "ishares-s-p-100-etf/latest-holdings.csv"
@@ -126,6 +158,66 @@ def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
         LOGGER.warning("%s=%r 无效，回退为 %s", name, raw, default)
         value = default
     return max(minimum, value)
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class USFundamentalMeta:
+    headlines: tuple[str, ...] = ()
+    fundamental: str = ""
+    forward_pe: float | None = None
+    sector: str = ""
+    industry: str = ""
+
+
+def is_defensive_sector(sector: str) -> bool:
+    return (sector or "").strip().lower() in DEFENSIVE_SECTORS
+
+
+def is_ai_compute_semi(ticker: str, industry: str = "") -> bool:
+    if (ticker or "").strip().upper() in AI_COMPUTE_SEMI_TICKERS:
+        return True
+    ind = (industry or "").strip().lower()
+    return bool(ind and any(kw in ind for kw in AI_COMPUTE_INDUSTRY_KEYWORDS))
+
+
+def evaluate_steady_guardrails(
+    ticker: str,
+    meta: USFundamentalMeta,
+    *,
+    defensive_max_forward_pe: float = 40.0,
+    capex_stress_alert: bool = False,
+) -> tuple[str | None, str]:
+    """Return (hold_only_or_block_reason, extra_risk_note) for steady-strategy guardrails."""
+    ai_semi = is_ai_compute_semi(ticker, meta.industry)
+    if capex_stress_alert and ai_semi:
+        return (
+            f"{ticker}：CapEx 压力模式已开启，高Beta算力/半导体暂停新买与补仓，已有仓位建议减半防守",
+            "CapEx 压力期：四大云商指引承压，高Beta算力/半导体不补仓",
+        )
+    if (
+        is_defensive_sector(meta.sector)
+        and meta.forward_pe is not None
+        and _finite(meta.forward_pe)
+        and meta.forward_pe > defensive_max_forward_pe
+    ):
+        return (
+            f"{ticker}（远期PE {meta.forward_pe:.1f}x > {defensive_max_forward_pe:.0f}x）："
+            "防御消费估值偏高，只持有不加仓，注意与AI仓位同向暴露风险",
+            "",
+        )
+    if ai_semi:
+        return (
+            None,
+            "算力/半导体高Beta：财报季紧盯四大云商CapEx指引，若下调超15%优先减仓",
+        )
+    return None, ""
 
 
 def normalize_ticker(raw: Any) -> str | None:
@@ -493,10 +585,25 @@ def score_ticker(
     )
 
 
-def fetch_us_news_and_fundamental(ticker: str, *, max_news: int = 4) -> tuple[list[str], str]:
-    """Fetch recent Yahoo Finance headlines and basic valuation/growth notes."""
+def _merge_risk_note(base: str, extra: str) -> str:
+    base_clean = (base or "").strip()
+    extra_clean = (extra or "").strip()
+    if not extra_clean:
+        return base_clean
+    if not base_clean:
+        return extra_clean
+    if extra_clean in base_clean:
+        return base_clean
+    return f"{base_clean}；{extra_clean}"
+
+
+def fetch_us_ticker_meta(ticker: str, *, max_news: int = 4) -> USFundamentalMeta:
+    """Fetch recent Yahoo Finance headlines, valuation, forward PE, sector, and industry."""
     headlines: list[str] = []
     fundamental = ""
+    forward_pe: float | None = None
+    sector = ""
+    industry = ""
     try:
         import yfinance as yf
 
@@ -513,17 +620,36 @@ def fetch_us_news_and_fundamental(ticker: str, *, max_news: int = 4) -> tuple[li
                 break
         info = tk.info or {}
         if isinstance(info, dict):
+            raw_fpe = info.get("forwardPE")
+            if isinstance(raw_fpe, (int, float)) and _finite(float(raw_fpe)) and float(raw_fpe) > 0:
+                forward_pe = float(raw_fpe)
             pe = info.get("trailingPE")
             rev_growth = info.get("revenueGrowth")
             sector = str(info.get("sector") or "").strip()
+            industry = str(info.get("industry") or "").strip()
             fundamental = plain_valuation_note(
                 pe=float(pe) if isinstance(pe, (int, float)) else None,
                 revenue_growth=float(rev_growth) if isinstance(rev_growth, (int, float)) else None,
                 sector=sector,
             )
+            if forward_pe is not None:
+                fpe_note = f"远期PE {forward_pe:.1f}x"
+                fundamental = f"{fundamental}，{fpe_note}" if fundamental else fpe_note
     except Exception as exc:
         LOGGER.warning("获取 %s 美股新闻/基本面失败，回退为纯走势: %s", ticker, exc)
-    return headlines, fundamental
+    return USFundamentalMeta(
+        headlines=tuple(headlines),
+        fundamental=fundamental,
+        forward_pe=forward_pe,
+        sector=sector,
+        industry=industry,
+    )
+
+
+def fetch_us_news_and_fundamental(ticker: str, *, max_news: int = 4) -> tuple[list[str], str]:
+    """Fetch recent Yahoo Finance headlines and basic valuation/growth notes."""
+    meta = fetch_us_ticker_meta(ticker, max_news=max_news)
+    return list(meta.headlines), meta.fundamental
 
 
 def enrich_candidate_context(
@@ -532,12 +658,14 @@ def enrich_candidate_context(
     daily: pd.DataFrame | None = None,
     state: Mapping[str, Any] | None = None,
     market_date: str = "",
+    meta: USFundamentalMeta | None = None,
+    extra_risk_note: str = "",
 ) -> Candidate:
-    headlines, fundamental = fetch_us_news_and_fundamental(candidate.ticker)
+    resolved = meta if meta is not None else fetch_us_ticker_meta(candidate.ticker)
     context = summarize_catalyst_plain(
         name=candidate.ticker,
-        headlines=headlines,
-        fundamental=fundamental,
+        headlines=list(resolved.headlines),
+        fundamental=resolved.fundamental,
     )
     history_note = build_history_and_control_note(
         daily,
@@ -547,7 +675,8 @@ def enrich_candidate_context(
         today=market_date,
         money="$",
     )
-    return replace(candidate, context=replace(context, history_note=history_note))
+    merged_risk = _merge_risk_note(context.risk_note, extra_risk_note)
+    return replace(candidate, context=replace(context, history_note=history_note, risk_note=merged_risk))
 
 
 def enrich_us_alert_context(
@@ -556,12 +685,14 @@ def enrich_us_alert_context(
     daily: pd.DataFrame | None = None,
     state: Mapping[str, Any] | None = None,
     market_date: str = "",
+    meta: USFundamentalMeta | None = None,
+    capex_stress_alert: bool = False,
 ) -> IntradayAlert:
-    headlines, fundamental = fetch_us_news_and_fundamental(alert.symbol)
+    resolved = meta if meta is not None else fetch_us_ticker_meta(alert.symbol)
     context = summarize_catalyst_plain(
         name=alert.symbol,
-        headlines=headlines,
-        fundamental=fundamental,
+        headlines=list(resolved.headlines),
+        fundamental=resolved.fundamental,
         extra_note=f"{alert.alert_type}：{alert.detail}",
     )
     current_price = 0.0
@@ -577,7 +708,21 @@ def enrich_us_alert_context(
         today=market_date,
         money="$",
     )
-    return replace(alert, context=replace(context, history_note=history_note))
+    action_hint = alert.action_hint
+    extra_risk = ""
+    if is_ai_compute_semi(alert.symbol, resolved.industry):
+        if capex_stress_alert:
+            extra_risk = "CapEx压力期：四大云商指引承压，高Beta算力/半导体不补仓"
+            if alert.alert_type == "急跌预警":
+                action_hint = "CapEx压力期不抄底/不补仓，已有高Beta仓位优先减半防守"
+        else:
+            extra_risk = "算力/半导体高Beta：财报季紧盯四大云商CapEx指引，若下调超15%优先减仓"
+    merged_risk = _merge_risk_note(context.risk_note, extra_risk)
+    return replace(
+        alert,
+        action_hint=action_hint,
+        context=replace(context, history_note=history_note, risk_note=merged_risk),
+    )
 
 
 def rank_candidates(
@@ -701,19 +846,29 @@ def build_message(
     universe_source: str,
     regime: MarketRegime = REGIME_UNKNOWN,
     alerts: Sequence[IntradayAlert] = (),
+    hold_only_notes: Sequence[str] = (),
+    capex_stress_alert: bool = False,
 ) -> str:
     del scored_count, watchlist_count, universe_source
     lines = [
         f"### 📈 美股稳健与异动｜{now_et:%m-%d %H:%M} 美东",
         *regime_header(regime),
-        "",
     ]
+    if capex_stress_alert:
+        lines.append("- **CapEx 压力模式**：⚠️ 已开启（算力/半导体高Beta暂停新买，已有仓位减半防守）")
+    lines.append("")
 
     if alerts:
         lines.extend(format_intraday_alert_lines(alerts))
 
+    if hold_only_notes:
+        lines.append("**🛡️ 纪律拦截（只持有不加仓/减半防守）**")
+        for note in hold_only_notes:
+            lines.append(f"- {note}")
+        lines.append("")
+
     if not regime.allow_new_buys:
-        if not alerts:
+        if not alerts and not hold_only_notes:
             lines.append("- **结论**：美股大盘偏弱，暂停新买。")
     elif candidates:
         lines.append(f"**✅ 稳健候选（{len(candidates)}/{universe_count}只）**")
@@ -830,6 +985,8 @@ def run(args: argparse.Namespace) -> int:
     min_dollar_volume = _env_float("US_SCAN_MIN_DOLLAR_VOLUME", 50_000_000, minimum=0)
     wl_move_pct = _env_float("US_ALERT_WATCHLIST_MOVE_PCT", 4.5, minimum=1.0)
     sp100_move_pct = _env_float("US_ALERT_SP100_MOVE_PCT", 6.0, minimum=1.0)
+    defensive_max_forward_pe = _env_float("US_DEFENSIVE_MAX_FORWARD_PE", 40.0, minimum=5.0)
+    capex_stress_alert = _env_bool("CAPEX_STRESS_ALERT", False)
 
     watchlist = parse_watchlist(os.getenv("US_WATCHLIST", ""))
     sp100, source = load_sp100_tickers(
@@ -869,7 +1026,8 @@ def run(args: argparse.Namespace) -> int:
     new_intraday_alerts = unseen_intraday_alerts(raw_intraday_alerts, state, market_date)[:3]
 
     scored_count = 0
-    unseen: list[Candidate] = []
+    effective_limit = 0
+    candidate_pool: list[Candidate] = []
     if regime.allow_new_buys:
         effective_threshold = min(95, base_threshold + regime.threshold_bonus)
         effective_watchlist_threshold = min(95, base_watchlist_threshold + regime.threshold_bonus)
@@ -882,11 +1040,42 @@ def run(args: argparse.Namespace) -> int:
             watchlist_score_threshold=effective_watchlist_threshold,
             min_dollar_volume=min_dollar_volume,
         )
-        unseen = unseen_candidates(ranked, state, market_date)[:effective_limit]
+        candidate_pool = unseen_candidates(ranked, state, market_date)[: effective_limit + 4]
 
     alerts_today = state.get("alerts", {}).get(market_date, {})
     already_sent_weak = isinstance(alerts_today, dict) and WEAK_ALERT_KEY in alerts_today
     send_weak_notice = (not regime.allow_new_buys) and (not new_intraday_alerts) and (not already_sent_weak or args.dry_run)
+
+    enriched_candidates: list[Candidate] = []
+    hold_only_notes: list[str] = []
+    guarded_tickers: list[str] = []
+    for item in candidate_pool:
+        if len(enriched_candidates) >= effective_limit:
+            break
+        meta = fetch_us_ticker_meta(item.ticker)
+        block_reason, extra_risk = evaluate_steady_guardrails(
+            item.ticker,
+            meta,
+            defensive_max_forward_pe=defensive_max_forward_pe,
+            capex_stress_alert=capex_stress_alert,
+        )
+        if block_reason:
+            LOGGER.info("稳健纪律拦截 %s: %s", item.ticker, block_reason)
+            guard_key = f"{GUARD_KEY_PREFIX}{item.ticker}"
+            if item.is_watchlist and not (isinstance(alerts_today, dict) and guard_key in alerts_today):
+                hold_only_notes.append(block_reason)
+                guarded_tickers.append(item.ticker)
+            continue
+        enriched_candidates.append(
+            enrich_candidate_context(
+                item,
+                daily=daily_data.get(item.ticker),
+                state=state,
+                market_date=market_date,
+                meta=meta,
+                extra_risk_note=extra_risk,
+            )
+        )
 
     state["version"] = 1
     state["last_scan_at"] = now.isoformat()
@@ -894,8 +1083,10 @@ def run(args: argparse.Namespace) -> int:
         "regime": regime.level,
         "universe_count": len(universe),
         "scored_count": scored_count,
-        "unseen_count": len(unseen),
+        "unseen_count": len(enriched_candidates),
         "intraday_alert_count": len(new_intraday_alerts),
+        "hold_only_count": len(hold_only_notes),
+        "capex_stress_alert": capex_stress_alert,
         "source": source,
     }
 
@@ -903,34 +1094,27 @@ def run(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 {
-                    "candidates": [asdict(item) for item in unseen],
+                    "candidates": [asdict(item) for item in enriched_candidates],
                     "intraday_alerts": [asdict(item) for item in new_intraday_alerts],
+                    "hold_only_notes": hold_only_notes,
                 },
                 ensure_ascii=False,
                 indent=2,
             )
         )
 
-    if not unseen and not new_intraday_alerts and not send_weak_notice:
+    if not enriched_candidates and not new_intraday_alerts and not hold_only_notes and not send_weak_notice:
         save_state(state_path, state)
         LOGGER.info("本轮没有需要发送的新候选或盘中异动，保持静默")
         return 0
 
-    enriched_candidates = [
-        enrich_candidate_context(
-            item,
-            daily=daily_data.get(item.ticker),
-            state=state,
-            market_date=market_date,
-        )
-        for item in unseen
-    ]
     enriched_alerts = [
         enrich_us_alert_context(
             item,
             daily=daily_data.get(item.symbol),
             state=state,
             market_date=market_date,
+            capex_stress_alert=capex_stress_alert,
         )
         for item in new_intraday_alerts
     ]
@@ -944,6 +1128,8 @@ def run(args: argparse.Namespace) -> int:
         universe_source=source,
         regime=regime,
         alerts=enriched_alerts,
+        hold_only_notes=hold_only_notes,
+        capex_stress_alert=capex_stress_alert,
     )
     if args.dry_run:
         print(message)
@@ -965,14 +1151,17 @@ def run(args: argparse.Namespace) -> int:
             "sent_at": sent_at,
             "type": alert.alert_type,
         }
+    for ticker in guarded_tickers:
+        day_alerts[f"{GUARD_KEY_PREFIX}{ticker}"] = {"sent_at": sent_at, "type": "guardrail"}
     if send_weak_notice:
         day_alerts[WEAK_ALERT_KEY] = {"sent_at": sent_at, "regime": regime.level}
     save_state(state_path, state)
     LOGGER.info(
-        "%s推送成功：候选=%d，异动=%d",
+        "%s推送成功：候选=%d，异动=%d，拦截提示=%d",
         "/".join(channels),
         len(enriched_candidates),
         len(enriched_alerts),
+        len(hold_only_notes),
     )
     return 0
 

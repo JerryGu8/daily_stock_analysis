@@ -106,11 +106,13 @@ def test_synthesize_weekly_digest_uses_llm_and_falls_back(monkeypatch) -> None:
         def post(self, url, *, headers, json, timeout) -> _LLMResp:
             captured["url"] = url
             captured["model"] = json["model"]
+            captured["max_tokens"] = json["max_tokens"]
             return _LLMResp()
 
     result = synthesize_weekly_digest([ep], now_cn=now_cn, session=_LLMSession())
     assert captured["url"] == "https://api.deepseek.com/v1/chat/completions"
     assert captured["model"] == "deepseek-chat"
+    assert captured["max_tokens"] >= 4096
     assert "消费防御更稳" in result
 
 
