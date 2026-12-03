@@ -2,7 +2,7 @@ name: 美股每小时机会扫描
 
 on:
   schedule:
-    # 美东工作日常规交易时段：09:45、10:45……15:45。
+    # 美东工作日常规交易时段每小时巡检（09:45–15:45），及时捕捉盘中异动与稳健买点（按日去重，无异动静默）。
     # 脚本还会使用 NYSE 日历过滤休市日和非交易时段。
     - cron: '45 9-15 * * 1-5'
       timezone: America/New_York
@@ -58,10 +58,16 @@ jobs:
       - name: 扫描 S&P 100 和自选股
         env:
           WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
           US_WATCHLIST: ${{ vars.US_WATCHLIST || secrets.US_WATCHLIST }}
-          US_SCAN_SCORE_THRESHOLD: ${{ vars.US_SCAN_SCORE_THRESHOLD || '75' }}
-          US_WATCHLIST_SCORE_THRESHOLD: ${{ vars.US_WATCHLIST_SCORE_THRESHOLD || '65' }}
-          US_SCAN_MAX_ALERTS: ${{ vars.US_SCAN_MAX_ALERTS || '5' }}
+          US_SCAN_SCORE_THRESHOLD: ${{ vars.US_SCAN_SCORE_THRESHOLD || '78' }}
+          US_WATCHLIST_SCORE_THRESHOLD: ${{ vars.US_WATCHLIST_SCORE_THRESHOLD || '70' }}
+          US_SCAN_MAX_ALERTS: ${{ vars.US_SCAN_MAX_ALERTS || '3' }}
+          US_ALERT_WATCHLIST_MOVE_PCT: ${{ vars.US_ALERT_WATCHLIST_MOVE_PCT || '4.5' }}
+          US_ALERT_SP100_MOVE_PCT: ${{ vars.US_ALERT_SP100_MOVE_PCT || '6.0' }}
           US_SCAN_MIN_DOLLAR_VOLUME: ${{ vars.US_SCAN_MIN_DOLLAR_VOLUME || '50000000' }}
           US_SCAN_STATE_DIR: data/us_market_monitor
           US_SP100_DOWNLOAD_TIMEOUT: ${{ vars.US_SP100_DOWNLOAD_TIMEOUT || '20' }}

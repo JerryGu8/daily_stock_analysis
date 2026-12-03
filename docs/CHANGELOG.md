@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > For user-friendly release highlights, see the [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases) page.
 
 ## [Unreleased]
+- [改进] 重构 A 股/美股稳健扫描策略与企业微信极简文案：新增大盘状态风控开关（沪深300/SPY 偏弱时暂停新买）、不追高/不盲目抄底硬过滤、动态止盈与仓位纪律；为最终候选补充消息面催化与基本面大白话摘要；新增 A 股盘中巡检工作流并支持 A/美股盘中急涨、急跌与放量异动预警；定时 LLM 报告默认切换为 `brief` 极简模式。
 - [修复] 统一等价股票代码的本地日线候选与同源窗口解析；冲突沪深交易所代码不再降级匹配裸码，回测仅接受快照或交易日历确认的起点，并在同一起点中优先完整的单一代码窗口。
 - [新功能] 新增按 individual SkillAgent 自身 signal、版本化 engine 与本地已存同源日线窗口计算并持久化 `skill_opinion_outcomes` 的核心服务；本阶段不提供管理员 API、表现统计、样本充足度或权重调整。
 - [新功能] 新增 GitHub Actions 美股收盘日报与每小时 S&P 100/自选股规则扫描，支持企业微信候选推送、每日去重和可调阈值。

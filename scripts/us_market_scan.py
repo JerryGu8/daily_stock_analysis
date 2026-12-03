@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Hourly US equity research-candidate scanner.
+"""Steady (稳健) hourly US equity opportunity & intraday anomaly scanner.
 
-The scanner is intentionally deterministic: it ranks the current S&P 100
-universe plus an optional watchlist using trend, momentum, liquidity and
-volatility signals.  It does not place orders and its output is not investment
-advice.
+Features:
+* Broad US "weather" switch via SPY (flexible return target & risk budget).
+* Hard gates against chasing highs, falling knives, and wild volatility.
+* Non-technical enrichment (Yahoo Finance news + valuation/growth/sector +
+  optional plain-Chinese LLM summary) for the final 2–3 picks & anomalies.
+* Intraday anomaly alerts (sharp drop / sharp surge) for watchlist and major
+  S&P 100 movers, firing even in weak markets to protect holdings.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import math
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -30,16 +33,38 @@ import numpy as np
 import pandas as pd
 import requests
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.steady_strategy import (
+    CatalystContext,
+    IntradayAlert,
+    MarketRegime,
+    REGIME_UNKNOWN,
+    TradePlan,
+    build_trade_plan,
+    classify_regime,
+    discipline_footer,
+    format_intraday_alert_lines,
+    format_pick_lines,
+    plain_reasons,
+    plain_valuation_note,
+    regime_header,
+    summarize_catalyst_plain,
+)
+
 
 LOGGER = logging.getLogger("us_market_scan")
 NEW_YORK = ZoneInfo("America/New_York")
+MARKET_PROXY_TICKER = "SPY"
+WEAK_ALERT_KEY = "__MARKET_WEAK__"
+ALERT_KEY_PREFIX = "__ALERT__"
 OEF_HOLDINGS_URL = (
     "https://www.ishares.com/us/products/239723/"
     "ishares-s-p-100-etf/latest-holdings.csv"
 )
 
-# Snapshot of OEF equity holdings, retained only as a network-failure fallback.
-# The normal path refreshes the list from iShares on every run.
 SP100_FALLBACK = (
     "AAPL,NVDA,MSFT,AMZN,GOOGL,AVGO,GOOG,META,LLY,BRKB,JPM,TSLA,MU,AMD,"
     "XOM,JNJ,V,WMT,ABBV,MA,CSCO,COST,BAC,INTC,UNH,GE,CAT,CVX,AMAT,KO,"
@@ -67,6 +92,8 @@ class Candidate:
     ticker: str
     score: int
     price: float
+    sma20: float
+    support: float
     return_5d: float
     return_20d: float
     drawdown_52w: float
@@ -74,6 +101,7 @@ class Candidate:
     median_dollar_volume_20d: float
     is_watchlist: bool
     reasons: tuple[str, ...]
+    context: CatalystContext = CatalystContext()
 
 
 def _env_float(name: str, default: float, *, minimum: float | None = None) -> float:
@@ -237,7 +265,7 @@ def _download_interval(
                 progress=False,
                 timeout=30,
             )
-        except Exception as exc:  # yfinance can surface several transport types
+        except Exception as exc:
             LOGGER.warning("%s 数据批次读取失败（%s...）: %s", interval, ",".join(chunk[:3]), exc)
             continue
         for ticker in chunk:
@@ -263,6 +291,77 @@ def _finite(value: float) -> bool:
     return math.isfinite(float(value))
 
 
+def detect_us_regime(daily_data: Mapping[str, pd.DataFrame]) -> MarketRegime:
+    """Detect US broad market weather from SPY daily closes."""
+    spy = daily_data.get(MARKET_PROXY_TICKER)
+    if spy is None or spy.empty or "Close" not in spy:
+        return REGIME_UNKNOWN
+    return classify_regime(spy["Close"])
+
+
+def detect_us_intraday_alerts(
+    daily_data: Mapping[str, pd.DataFrame],
+    intraday_data: Mapping[str, pd.DataFrame],
+    *,
+    watchlist: Iterable[str],
+    watchlist_move_pct: float = 4.5,
+    sp100_move_pct: float = 6.0,
+) -> list[IntradayAlert]:
+    """Detect notable intraday anomalies (sharp drop / sharp surge)."""
+    watchlist_set = set(watchlist)
+    found: list[tuple[int, float, IntradayAlert]] = []
+    for ticker, daily in daily_data.items():
+        if ticker == MARKET_PROXY_TICKER and ticker not in watchlist_set:
+            continue
+        if daily is None or len(daily) < 2 or "Close" not in daily:
+            continue
+        closes = pd.to_numeric(daily["Close"], errors="coerce").dropna()
+        if len(closes) < 2:
+            continue
+        prev_close = float(closes.iloc[-2])
+        latest = float(closes.iloc[-1])
+        intraday = intraday_data.get(ticker)
+        if intraday is not None and not intraday.empty and "Close" in intraday:
+            ic = pd.to_numeric(intraday["Close"], errors="coerce").dropna()
+            if not ic.empty:
+                latest = float(ic.iloc[-1])
+        if not (_finite(prev_close) and _finite(latest)) or prev_close <= 0:
+            continue
+
+        change_pct = (latest / prev_close - 1.0) * 100.0
+        is_wl = ticker in watchlist_set
+        threshold = watchlist_move_pct if is_wl else sp100_move_pct
+        if abs(change_pct) < threshold:
+            continue
+
+        if change_pct <= -threshold:
+            alert = IntradayAlert(
+                symbol=ticker,
+                title=ticker,
+                alert_type="急跌预警",
+                price_text=f"${latest:.2f}（{change_pct:+.1f}%）",
+                detail=f"盘中跌幅较大（{change_pct:+.1f}%）",
+                action_hint="先查是否突发利空或财报不及预期；已持有且破止损位请果断卖出，未持有不盲目抄底",
+                is_watchlist=is_wl,
+            )
+            priority = 0 if is_wl else 2
+        else:
+            alert = IntradayAlert(
+                symbol=ticker,
+                title=ticker,
+                alert_type="急涨异动",
+                price_text=f"${latest:.2f}（{change_pct:+.1f}%）",
+                detail=f"盘中快速拉升（{change_pct:+.1f}%）",
+                action_hint="有资金快速涌入，先看下方消息催化；未持有切忌追高，已持有可顺势分批止盈",
+                is_watchlist=is_wl,
+            )
+            priority = 1 if is_wl else 3
+        found.append((priority, -abs(change_pct), alert))
+
+    found.sort(key=lambda row: (row[0], row[1]))
+    return [row[2] for row in found]
+
+
 def score_ticker(
     ticker: str,
     daily: pd.DataFrame,
@@ -271,7 +370,7 @@ def score_ticker(
     min_dollar_volume: float,
     is_watchlist: bool,
 ) -> Candidate | None:
-    """Score one ticker from 0 to 100 using transparent market signals."""
+    """Score one US ticker 0–100, refusing chasing highs and falling knives."""
     if daily is None or len(daily) < 200 or "Close" not in daily:
         return None
 
@@ -299,6 +398,8 @@ def score_ticker(
     daily_returns = closes.pct_change(fill_method=None).dropna().tail(20)
     volatility_20d = float(daily_returns.std(ddof=0) * np.sqrt(252))
     median_dollar_volume = float((closes.tail(20) * volumes.tail(20)).median())
+    dist_sma20 = price / sma20 - 1.0
+    support = float(closes.tail(20).min())
 
     metrics = (
         price,
@@ -310,73 +411,138 @@ def score_ticker(
         drawdown_52w,
         volatility_20d,
         median_dollar_volume,
+        support,
     )
     if not all(_finite(value) for value in metrics) or price <= 0:
         return None
     if median_dollar_volume < min_dollar_volume:
         return None
 
-    score = 0
-    reasons: list[str] = []
+    # Hard gates: no falling knives (不盲目抄底), no chasing highs (不追高), no wild swings.
+    if price < sma200 or price < sma50:
+        return None
+    if dist_sma20 > 0.08 or return_5d > 0.08 or return_20d > 0.22:
+        return None
+    if return_20d < -0.08:
+        return None
+    if volatility_20d > 0.55:
+        return None
 
+    score = 0
     if price > sma200:
-        score += 15
-        reasons.append("价格位于200日均线上方")
+        score += 10
     if sma50 > sma200:
         score += 10
-        reasons.append("中期趋势强于长期趋势")
-    if price > sma20:
+    if sma20 > sma50:
         score += 10
-        reasons.append("短期趋势保持向上")
 
-    if 0 <= return_20d <= 0.15:
-        score += 15
-        reasons.append(f"20日动量适中（{return_20d:+.1%}）")
-    elif 0.15 < return_20d <= 0.25:
-        score += 9
-    elif -0.05 <= return_20d < 0:
+    if -0.03 <= dist_sma20 <= 0.03:
+        score += 25
+    elif -0.05 <= dist_sma20 < -0.03 or 0.03 < dist_sma20 <= 0.05:
+        score += 16
+    elif 0.05 < dist_sma20 <= 0.08:
+        score += 8
+
+    if 0.0 <= return_20d <= 0.12:
+        score += 12
+    elif 0.12 < return_20d <= 0.20 or -0.05 <= return_20d < 0.0:
         score += 6
 
-    if -0.02 <= return_5d <= 0.08:
+    if -0.02 <= return_5d <= 0.05:
+        score += 8
+    elif -0.05 <= return_5d < -0.02 or 0.05 < return_5d <= 0.08:
+        score += 4
+
+    if volatility_20d <= 0.25:
+        score += 15
+    elif volatility_20d <= 0.35:
         score += 10
-    elif -0.05 <= return_5d < -0.02 or 0.08 < return_5d <= 0.15:
+    elif volatility_20d <= 0.45:
         score += 5
-
-    if -0.20 <= drawdown_52w <= -0.03:
-        score += 15
-        reasons.append(f"距52周高点回撤{abs(drawdown_52w):.1%}")
-    elif drawdown_52w > -0.03:
-        score += 9
-    elif -0.30 <= drawdown_52w < -0.20:
-        score += 6
 
     if median_dollar_volume >= 1_000_000_000:
         score += 10
     elif median_dollar_volume >= 250_000_000:
-        score += 8
+        score += 7
     else:
-        score += 5
-
-    if volatility_20d <= 0.25:
-        score += 15
-        reasons.append(f"20日年化波动率较低（{volatility_20d:.1%}）")
-    elif volatility_20d <= 0.40:
-        score += 10
-    elif volatility_20d <= 0.60:
         score += 4
+
+    reasons = plain_reasons(
+        trend_up=(price > sma200 and sma50 > sma200),
+        dist_short_avg=dist_sma20,
+        return_20d=return_20d,
+        volatility=volatility_20d,
+        calm_volatility=0.30,
+    )
 
     return Candidate(
         ticker=ticker,
         score=min(100, score),
         price=price,
+        sma20=sma20,
+        support=support,
         return_5d=return_5d,
         return_20d=return_20d,
         drawdown_52w=drawdown_52w,
         volatility_20d=volatility_20d,
         median_dollar_volume_20d=median_dollar_volume,
         is_watchlist=is_watchlist,
-        reasons=tuple(reasons[:4]),
+        reasons=tuple(reasons),
     )
+
+
+def fetch_us_news_and_fundamental(ticker: str, *, max_news: int = 4) -> tuple[list[str], str]:
+    """Fetch recent Yahoo Finance headlines and basic valuation/growth notes."""
+    headlines: list[str] = []
+    fundamental = ""
+    try:
+        import yfinance as yf
+
+        tk = yf.Ticker(ticker)
+        raw_news = tk.news or []
+        for item in raw_news:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content") if isinstance(item.get("content"), dict) else item
+            title = (content.get("title") or "").strip()
+            if title and title not in headlines:
+                headlines.append(title)
+            if len(headlines) >= max_news:
+                break
+        info = tk.info or {}
+        if isinstance(info, dict):
+            pe = info.get("trailingPE")
+            rev_growth = info.get("revenueGrowth")
+            sector = str(info.get("sector") or "").strip()
+            fundamental = plain_valuation_note(
+                pe=float(pe) if isinstance(pe, (int, float)) else None,
+                revenue_growth=float(rev_growth) if isinstance(rev_growth, (int, float)) else None,
+                sector=sector,
+            )
+    except Exception as exc:
+        LOGGER.warning("获取 %s 美股新闻/基本面失败，回退为纯走势: %s", ticker, exc)
+    return headlines, fundamental
+
+
+def enrich_candidate_context(candidate: Candidate) -> Candidate:
+    headlines, fundamental = fetch_us_news_and_fundamental(candidate.ticker)
+    context = summarize_catalyst_plain(
+        name=candidate.ticker,
+        headlines=headlines,
+        fundamental=fundamental,
+    )
+    return replace(candidate, context=context)
+
+
+def enrich_us_alert_context(alert: IntradayAlert) -> IntradayAlert:
+    headlines, fundamental = fetch_us_news_and_fundamental(alert.symbol)
+    context = summarize_catalyst_plain(
+        name=alert.symbol,
+        headlines=headlines,
+        fundamental=fundamental,
+        extra_note=f"{alert.alert_type}：{alert.detail}",
+    )
+    return replace(alert, context=context)
 
 
 def rank_candidates(
@@ -392,6 +558,8 @@ def rank_candidates(
     ranked: list[Candidate] = []
     scored_count = 0
     for ticker, daily in daily_data.items():
+        if ticker == MARKET_PROXY_TICKER and ticker not in watchlist_set:
+            continue
         candidate = score_ticker(
             ticker,
             daily,
@@ -406,7 +574,7 @@ def rank_candidates(
         if candidate.score >= threshold:
             ranked.append(candidate)
     ranked.sort(
-        key=lambda item: (item.score, item.is_watchlist, item.median_dollar_volume_20d),
+        key=lambda item: (item.score, item.is_watchlist, -item.volatility_20d),
         reverse=True,
     )
     return ranked, scored_count
@@ -455,6 +623,22 @@ def unseen_candidates(
     return [candidate for candidate in candidates if candidate.ticker not in already_sent]
 
 
+def unseen_intraday_alerts(
+    intraday_alerts: Sequence[IntradayAlert],
+    state: Mapping[str, Any],
+    market_date: str,
+) -> list[IntradayAlert]:
+    alerts = state.get("alerts", {})
+    already_sent = alerts.get(market_date, {}) if isinstance(alerts, dict) else {}
+    if not isinstance(already_sent, dict):
+        already_sent = {}
+    return [
+        item
+        for item in intraday_alerts
+        if f"{ALERT_KEY_PREFIX}{item.symbol}" not in already_sent
+    ]
+
+
 def mark_alerted(
     state: dict[str, Any],
     candidates: Sequence[Candidate],
@@ -471,12 +655,6 @@ def mark_alerted(
         }
 
 
-def _format_billions(value: float) -> str:
-    if value >= 1_000_000_000:
-        return f"${value / 1_000_000_000:.1f}B"
-    return f"${value / 1_000_000:.0f}M"
-
-
 def build_message(
     candidates: Sequence[Candidate],
     *,
@@ -485,40 +663,49 @@ def build_message(
     scored_count: int,
     watchlist_count: int,
     universe_source: str,
+    regime: MarketRegime = REGIME_UNKNOWN,
+    alerts: Sequence[IntradayAlert] = (),
 ) -> str:
+    del scored_count, watchlist_count, universe_source
     lines = [
-        "# 📈 美股小时机会雷达",
-        f"> 美东时间：{now_et:%Y-%m-%d %H:%M}",
-        (
-            f"> 本轮：共 {universe_count} 只，数据有效 {scored_count} 只，"
-            f"自选 {watchlist_count} 只；S&P 100 来源：{universe_source}"
-        ),
+        f"# 📈 美股稳健机会与异动（{now_et:%m-%d %H:%M} 美东）",
+        *regime_header(regime),
         "",
     ]
-    for index, candidate in enumerate(candidates, start=1):
-        watchlist_label = " `自选`" if candidate.is_watchlist else ""
-        reasons = "；".join(candidate.reasons) or "综合技术指标达到阈值"
-        lines.extend(
-            [
-                f"**{index}. {candidate.ticker}**{watchlist_label}｜评分 **{candidate.score}/100**",
-                (
-                    f"> 价格 ${candidate.price:.2f}｜5日 {candidate.return_5d:+.1%}｜"
-                    f"20日 {candidate.return_20d:+.1%}｜距52周高点 {candidate.drawdown_52w:.1%}"
-                ),
-                (
-                    f"> 波动率 {candidate.volatility_20d:.1%}｜"
-                    f"日均成交额 {_format_billions(candidate.median_dollar_volume_20d)}"
-                ),
-                f"> 观察理由：{reasons}",
-                "",
-            ]
+
+    if alerts:
+        lines.extend(format_intraday_alert_lines(alerts))
+
+    if not regime.allow_new_buys:
+        if not alerts:
+            lines.append("今日美股大盘偏弱，暂停推荐新标的，先管好现有仓位。")
+    elif candidates:
+        lines.append(
+            f"### ✅ 稳健买点观察（从 {universe_count} 只大公司和自选股里挑出 **{len(candidates)} 只**）"
         )
-    lines.extend(
-        [
-            "> ⚠️ 这是基于行情的规则筛选结果，仅作为进一步研究候选，"
-            "不代表买入建议或收益保证；Yahoo 行情可能延迟。",
-        ]
-    )
+        lines.append("")
+        for index, candidate in enumerate(candidates, start=1):
+            watchlist_label = " `自选`" if candidate.is_watchlist else ""
+            plan: TradePlan = build_trade_plan(
+                candidate.price,
+                candidate.sma20,
+                candidate.support,
+                regime,
+            )
+            lines.extend(
+                format_pick_lines(
+                    index=index,
+                    title=f"{candidate.ticker}{watchlist_label}",
+                    score=candidate.score,
+                    price_text=f"${candidate.price:.2f}",
+                    reasons=candidate.reasons,
+                    plan=plan,
+                    money="$",
+                    context=candidate.context,
+                )
+            )
+
+    lines.extend(discipline_footer(regime))
     return "\n".join(lines)
 
 
@@ -581,7 +768,7 @@ def is_us_market_open(now: datetime) -> bool:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="S&P 100 + 自选股美股小时机会扫描")
+    parser = argparse.ArgumentParser(description="S&P 100 + 自选股美股稳健机会与异动扫描")
     parser.add_argument("--dry-run", action="store_true", help="生成候选但不发送企业微信")
     parser.add_argument("--force", action="store_true", help="跳过美股交易时段检查")
     parser.add_argument(
@@ -603,19 +790,21 @@ def run(args: argparse.Namespace) -> int:
         LOGGER.info("当前不是美股常规交易时段，本轮安全跳过")
         return 0
 
-    score_threshold = _env_int("US_SCAN_SCORE_THRESHOLD", 75, minimum=1)
-    watchlist_threshold = _env_int("US_WATCHLIST_SCORE_THRESHOLD", 65, minimum=1)
-    max_alerts = _env_int("US_SCAN_MAX_ALERTS", 5, minimum=1)
-    min_dollar_volume = _env_float(
-        "US_SCAN_MIN_DOLLAR_VOLUME",
-        50_000_000,
-        minimum=0,
-    )
+    base_threshold = _env_int("US_SCAN_SCORE_THRESHOLD", 78, minimum=1)
+    base_watchlist_threshold = _env_int("US_WATCHLIST_SCORE_THRESHOLD", 70, minimum=1)
+    max_alerts = _env_int("US_SCAN_MAX_ALERTS", 3, minimum=1)
+    min_dollar_volume = _env_float("US_SCAN_MIN_DOLLAR_VOLUME", 50_000_000, minimum=0)
+    wl_move_pct = _env_float("US_ALERT_WATCHLIST_MOVE_PCT", 4.5, minimum=1.0)
+    sp100_move_pct = _env_float("US_ALERT_SP100_MOVE_PCT", 6.0, minimum=1.0)
+
     watchlist = parse_watchlist(os.getenv("US_WATCHLIST", ""))
     sp100, source = load_sp100_tickers(
         timeout_seconds=_env_float("US_SP100_DOWNLOAD_TIMEOUT", 20.0, minimum=1.0)
     )
     universe = build_universe(sp100, watchlist)
+    download_tickers = (
+        universe if MARKET_PROXY_TICKER in universe else [*universe, MARKET_PROXY_TICKER]
+    )
 
     LOGGER.info(
         "开始扫描：股票池 %d 只（S&P 100=%d，自选=%d，来源=%s）",
@@ -624,50 +813,87 @@ def run(args: argparse.Namespace) -> int:
         len(watchlist),
         source,
     )
-    daily_data, intraday_data = download_market_data(universe)
+    daily_data, intraday_data = download_market_data(download_tickers)
     if not daily_data:
         raise RuntimeError("没有获得任何美股日线数据，未发送消息")
 
-    ranked, scored_count = rank_candidates(
+    regime = detect_us_regime(daily_data)
+    LOGGER.info("美股大盘状态（%s）：%s", MARKET_PROXY_TICKER, regime.label)
+
+    state = load_state(state_path)
+    market_date = now_et.date().isoformat()
+    prune_state(state)
+
+    # Intraday anomalies always run (even in weak markets) so sharp drops are caught.
+    raw_intraday_alerts = detect_us_intraday_alerts(
         daily_data,
         intraday_data,
         watchlist=watchlist,
-        score_threshold=score_threshold,
-        watchlist_score_threshold=watchlist_threshold,
-        min_dollar_volume=min_dollar_volume,
+        watchlist_move_pct=wl_move_pct,
+        sp100_move_pct=sp100_move_pct,
     )
-    state = load_state(state_path)
-    market_date = now_et.date().isoformat()
-    unseen = unseen_candidates(ranked, state, market_date)[:max_alerts]
+    new_intraday_alerts = unseen_intraday_alerts(raw_intraday_alerts, state, market_date)[:3]
+
+    scored_count = 0
+    unseen: list[Candidate] = []
+    if regime.allow_new_buys:
+        effective_threshold = min(95, base_threshold + regime.threshold_bonus)
+        effective_watchlist_threshold = min(95, base_watchlist_threshold + regime.threshold_bonus)
+        effective_limit = min(max_alerts, regime.max_picks)
+        ranked, scored_count = rank_candidates(
+            daily_data,
+            intraday_data,
+            watchlist=watchlist,
+            score_threshold=effective_threshold,
+            watchlist_score_threshold=effective_watchlist_threshold,
+            min_dollar_volume=min_dollar_volume,
+        )
+        unseen = unseen_candidates(ranked, state, market_date)[:effective_limit]
+
+    alerts_today = state.get("alerts", {}).get(market_date, {})
+    already_sent_weak = isinstance(alerts_today, dict) and WEAK_ALERT_KEY in alerts_today
+    send_weak_notice = (not regime.allow_new_buys) and (not new_intraday_alerts) and (not already_sent_weak or args.dry_run)
 
     state["version"] = 1
     state["last_scan_at"] = now.isoformat()
     state["last_scan"] = {
+        "regime": regime.level,
         "universe_count": len(universe),
         "scored_count": scored_count,
-        "candidate_count": len(ranked),
         "unseen_count": len(unseen),
+        "intraday_alert_count": len(new_intraday_alerts),
         "source": source,
     }
-    prune_state(state)
 
     if args.dump_json:
-        print(json.dumps([asdict(item) for item in unseen], ensure_ascii=False, indent=2))
-    if not unseen:
-        save_state(state_path, state)
-        LOGGER.info(
-            "本轮没有需要发送的新候选（达到阈值=%d，已去重后=0）",
-            len(ranked),
+        print(
+            json.dumps(
+                {
+                    "candidates": [asdict(item) for item in unseen],
+                    "intraday_alerts": [asdict(item) for item in new_intraday_alerts],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
         )
+
+    if not unseen and not new_intraday_alerts and not send_weak_notice:
+        save_state(state_path, state)
+        LOGGER.info("本轮没有需要发送的新候选或盘中异动，保持静默")
         return 0
 
+    enriched_candidates = [enrich_candidate_context(item) for item in unseen]
+    enriched_alerts = [enrich_us_alert_context(item) for item in new_intraday_alerts]
+
     message = build_message(
-        unseen,
+        enriched_candidates,
         now_et=now_et,
         universe_count=len(universe),
         scored_count=scored_count,
         watchlist_count=len(watchlist),
         universe_source=source,
+        regime=regime,
+        alerts=enriched_alerts,
     )
     if args.dry_run:
         print(message)
@@ -679,10 +905,23 @@ def run(args: argparse.Namespace) -> int:
     if not webhook_url:
         raise RuntimeError("缺少 WECHAT_WEBHOOK_URL，无法发送企业微信")
     send_wechat_markdown(webhook_url, message)
+
     sent_at = now.isoformat()
-    mark_alerted(state, unseen, market_date=market_date, sent_at=sent_at)
+    mark_alerted(state, enriched_candidates, market_date=market_date, sent_at=sent_at)
+    day_alerts = state.setdefault("alerts", {}).setdefault(market_date, {})
+    for alert in enriched_alerts:
+        day_alerts[f"{ALERT_KEY_PREFIX}{alert.symbol}"] = {
+            "sent_at": sent_at,
+            "type": alert.alert_type,
+        }
+    if send_weak_notice:
+        day_alerts[WEAK_ALERT_KEY] = {"sent_at": sent_at, "regime": regime.level}
     save_state(state_path, state)
-    LOGGER.info("企业微信推送成功：%s", ", ".join(item.ticker for item in unseen))
+    LOGGER.info(
+        "企业微信推送成功：候选=%d，异动=%d",
+        len(enriched_candidates),
+        len(enriched_alerts),
+    )
     return 0
 
 

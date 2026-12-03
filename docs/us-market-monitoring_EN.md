@@ -5,11 +5,12 @@ The jobs run on GitHub Actions and do not require a local terminal or an always-
 - **China Market Open and Opportunities** starts at 09:35 Asia/Shanghai on weekdays. The market report and deterministic A-share watchlist scan run independently and send as soon as each finishes.
 - **US Market Open Review** runs at 09:35 America/New_York on weekdays.
 - **US Watchlist Open Analysis** runs at 09:40 America/New_York, analyzes only `US_WATCHLIST` with two workers, and sends every two successful results. A final one-item remainder is also sent.
-- **US Hourly Opportunity Scan** runs hourly from 09:45 through 15:45 during the regular US session. It scans the latest iShares OEF equity holdings (an S&P 100 tracker) plus `US_WATCHLIST`.
+- **China Intraday Watch (`06-cn-intraday-watch.yml`)** runs at 10:35, 13:35, and 14:35 Asia/Shanghai on weekdays to catch intraday surges, sharp drops, volume spikes, or new steady setups with per-day deduplication.
+- **US Hourly Opportunity & Anomaly Scan** runs hourly from 09:45 through 15:45 America/New_York. It checks broad US market weather via `SPY` first, scans the latest iShares OEF equity holdings (S&P 100) plus `US_WATCHLIST`, enriches final picks/alerts with recent news catalysts and valuation notes, and still triggers intraday sharp-drop/surge alerts even in weak markets.
 
-The legacy **Manual Stock Analysis** workflow no longer has a schedule. JSON integrity completion is capped at one retry. If the model still returns invalid JSON but provides non-empty text, that text is retained as a low-confidence degraded result; empty output remains a failure.
+The legacy **Manual Stock Analysis** workflow no longer has a schedule. Market and watchlist LLM workflows now default to `REPORT_TYPE=brief` for concise mobile reading. JSON integrity completion is capped at one retry. If the model still returns invalid JSON but provides non-empty text, that text is retained as a low-confidence degraded result; empty output remains a failure.
 
-The hourly scan is deterministic and does not call an LLM for every ticker. Its 0–100 score combines moving-average trend, 5/20-day momentum, distance from the 52-week high, dollar liquidity, and 20-day volatility. Results are research candidates, not valuation conclusions, trade instructions, or return guarantees. Yahoo Finance quotes may be delayed.
+Both the A-share and US opportunity scans are deterministic and do not call an LLM per ticker. They apply a market-weather filter (CSI 300 / SPY; new buys pause when below the 60-day average), hard anti-chasing and anti-falling-knife gates, a 0–100 steady score, and plain-language WeCom cards with buy-cap, stop-loss, and take-profit levels. Results are research candidates, not trade instructions or return guarantees. Yahoo Finance quotes may be delayed.
 
 ## GitHub configuration
 
@@ -36,13 +37,13 @@ Optional Repository variables:
 
 | Variable | Default | Purpose |
 |---|---:|---|
-| `US_SCAN_SCORE_THRESHOLD` | `75` | S&P 100 alert threshold |
-| `US_WATCHLIST_SCORE_THRESHOLD` | `65` | Watchlist alert threshold |
-| `US_SCAN_MAX_ALERTS` | `5` | Maximum new candidates per run |
+| `US_SCAN_SCORE_THRESHOLD` | `78` | S&P 100 base steady alert threshold (+5 in choppy market) |
+| `US_WATCHLIST_SCORE_THRESHOLD` | `70` | Watchlist base steady alert threshold (+5 in choppy market) |
+| `US_SCAN_MAX_ALERTS` | `3` | Maximum new candidates per run (capped at 2 in choppy market) |
 | `US_SCAN_MIN_DOLLAR_VOLUME` | `50000000` | Minimum 20-day median daily dollar volume |
 | `US_SP100_DOWNLOAD_TIMEOUT` | `20` | Official holdings download timeout in seconds |
-| `A_SCAN_SCORE_THRESHOLD` | `65` | A-share watchlist opportunity threshold |
-| `A_SCAN_MAX_CANDIDATES` | `5` | Maximum A-share candidates per open scan |
+| `A_SCAN_SCORE_THRESHOLD` | `72` | A-share watchlist base steady threshold (+5 in choppy market) |
+| `A_SCAN_MAX_CANDIDATES` | `3` | Maximum A-share candidates per open scan (capped at 2 in choppy market) |
 
 ## First-run check
 

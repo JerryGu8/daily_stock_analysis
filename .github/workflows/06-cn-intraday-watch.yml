@@ -1,0 +1,97 @@
+name: A股盘中异动与机会
+
+on:
+  schedule:
+    # 北京时间工作日盘中巡检：10:35、13:35、14:35。
+    # 仅在出现盘中急涨/急跌/放量异动或新的稳健买点时推送，平时静默不打扰。
+    - cron: '35 10,13,14 * * 1-5'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅预览候选与异动，不发送企业微信'
+        required: false
+        default: true
+        type: boolean
+      force:
+        description: '跳过 A 股交易时段检查'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cn-market-intraday-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 恢复 A 股当日去重状态
+        uses: actions/cache/restore@v4
+        with:
+          path: data/a_market_monitor
+          key: a-market-monitor-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            a-market-monitor-${{ runner.os }}-
+
+      - name: A 股盘中异动与稳健机会巡检
+        env:
+          A_SHARE_WATCHLIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
+          TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
+          TUSHARE_HTTP_URL: ${{ vars.TUSHARE_HTTP_URL || secrets.TUSHARE_HTTP_URL }}
+          TICKFLOW_API_KEY: ${{ secrets.TICKFLOW_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+          BOCHA_API_KEYS: ${{ secrets.BOCHA_API_KEYS }}
+          ANSPIRE_API_KEYS: ${{ secrets.ANSPIRE_API_KEYS }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
+          WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
+          REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY || 'tencent,akshare_sina,efinance,akshare_em' }}
+          A_SCAN_MAX_WORKERS: '2'
+          A_SCAN_SCORE_THRESHOLD: ${{ vars.A_SCAN_SCORE_THRESHOLD || '72' }}
+          A_SCAN_MAX_CANDIDATES: ${{ vars.A_SCAN_MAX_CANDIDATES || '3' }}
+          A_ALERT_MOVE_PCT: ${{ vars.A_ALERT_MOVE_PCT || '4.5' }}
+          A_ALERT_VOLUME_RATIO: ${{ vars.A_ALERT_VOLUME_RATIO || '2.2' }}
+          A_SCAN_STATE_DIR: data/a_market_monitor
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: |
+          ARGS=(--intraday)
+          if [ "$FORCE_RUN" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/a_market_scan.py "${ARGS[@]}"
+
+      - name: 保存 A 股当日去重状态
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/a_market_monitor
+          key: a-market-monitor-${{ runner.os }}-${{ github.run_id }}

@@ -77,7 +77,7 @@ jobs:
           MARKET_REVIEW_COLOR_SCHEME: ${{ vars.MARKET_REVIEW_COLOR_SCHEME || secrets.MARKET_REVIEW_COLOR_SCHEME || 'green_up' }}
           TRADING_DAY_CHECK_ENABLED: 'true'
           REPORT_LANGUAGE: ${{ vars.REPORT_LANGUAGE || secrets.REPORT_LANGUAGE || 'zh' }}
-          REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'simple' }}
+          REPORT_TYPE: ${{ vars.REPORT_TYPE || secrets.REPORT_TYPE || 'brief' }}
           REPORT_SHOW_LLM_MODEL: ${{ vars.REPORT_SHOW_LLM_MODEL || secrets.REPORT_SHOW_LLM_MODEL || 'true' }}
           REPORT_INTEGRITY_RETRY: '1'
           FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force_run || false }}
@@ -118,17 +118,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: 恢复 A 股当日去重状态
+        uses: actions/cache/restore@v4
+        with:
+          path: data/a_market_monitor
+          key: a-market-monitor-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            a-market-monitor-${{ runner.os }}-
+
       - name: 筛选 A 股自选机会并推送
         env:
           A_SHARE_WATCHLIST: ${{ vars.STOCK_LIST || secrets.STOCK_LIST }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_API_KEYS: ${{ secrets.OPENAI_API_KEYS }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
           TUSHARE_TOKEN: ${{ secrets.TUSHARE_TOKEN }}
           TUSHARE_HTTP_URL: ${{ vars.TUSHARE_HTTP_URL || secrets.TUSHARE_HTTP_URL }}
           TICKFLOW_API_KEY: ${{ secrets.TICKFLOW_API_KEY }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          TAVILY_API_KEYS: ${{ secrets.TAVILY_API_KEYS }}
+          BOCHA_API_KEYS: ${{ secrets.BOCHA_API_KEYS }}
+          ANSPIRE_API_KEYS: ${{ secrets.ANSPIRE_API_KEYS }}
+          SERPER_API_KEY: ${{ secrets.SERPER_API_KEY }}
           WECHAT_WEBHOOK_URL: ${{ secrets.WECHAT_WEBHOOK_URL }}
           REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY || 'tencent,akshare_sina,efinance,akshare_em' }}
           A_SCAN_MAX_WORKERS: '2'
-          A_SCAN_SCORE_THRESHOLD: ${{ vars.A_SCAN_SCORE_THRESHOLD || '65' }}
-          A_SCAN_MAX_CANDIDATES: ${{ vars.A_SCAN_MAX_CANDIDATES || '5' }}
+          A_SCAN_SCORE_THRESHOLD: ${{ vars.A_SCAN_SCORE_THRESHOLD || '72' }}
+          A_SCAN_MAX_CANDIDATES: ${{ vars.A_SCAN_MAX_CANDIDATES || '3' }}
+          A_ALERT_MOVE_PCT: ${{ vars.A_ALERT_MOVE_PCT || '4.5' }}
+          A_ALERT_VOLUME_RATIO: ${{ vars.A_ALERT_VOLUME_RATIO || '2.2' }}
+          A_SCAN_STATE_DIR: data/a_market_monitor
           FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force_run || false }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.opportunity_dry_run || false }}
         run: |
@@ -140,3 +160,10 @@ jobs:
             ARGS+=(--dry-run)
           fi
           python scripts/a_market_scan.py "${ARGS[@]}"
+
+      - name: 保存 A 股当日去重状态
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/a_market_monitor
+          key: a-market-monitor-${{ runner.os }}-${{ github.run_id }}
