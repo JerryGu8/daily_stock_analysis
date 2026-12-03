@@ -168,10 +168,10 @@ def test_message_marks_watchlist_and_includes_plain_plan_and_risk_disclosure() -
 
     assert "AAPL" in message
     assert "`自选`" in message
-    assert "买入：不超过" in message
-    assert "止损：跌到" in message
-    assert "止盈：涨到" in message
-    assert "不构成投资建议" in message
+    assert "买≤" in message
+    assert "止损" in message
+    assert "止盈" in message
+    assert "非投资建议" in message
 
     weak_msg = build_message(
         [],
@@ -182,7 +182,7 @@ def test_message_marks_watchlist_and_includes_plain_plan_and_risk_disclosure() -
         universe_source="iShares OEF 最新持仓",
         regime=REGIME_WEAK,
     )
-    assert "暂停推荐新标的" in weak_msg
+    assert "暂停新买" in weak_msg
 
 
 def test_detect_us_intraday_alerts_and_dedup() -> None:
@@ -219,7 +219,7 @@ def test_detect_us_intraday_alerts_and_dedup() -> None:
             )
         ],
     )
-    assert "盘中异动提醒" in msg
+    assert "盘中异动" in msg
     assert "下调季度营收指引" in msg
 
 

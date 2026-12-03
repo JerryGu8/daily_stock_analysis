@@ -14,6 +14,7 @@ from scripts.steady_strategy import (
     CatalystContext,
     REGIME_GOOD,
     REGIME_WEAK,
+    build_history_and_control_note,
     classify_regime,
     send_dingtalk_markdown,
 )
@@ -89,12 +90,12 @@ def test_build_message_is_plain_language_with_plan_and_risk_boundary():
         regime=REGIME_GOOD,
     )
 
-    assert "A股今日稳健观察" in message
+    assert "A股稳健观察" in message
     assert "测试股份（600001）" in message
-    assert "买入：不超过" in message
-    assert "止损：跌到" in message
-    assert "止盈：涨到" in message
-    assert "不构成投资建议" in message
+    assert "买≤" in message
+    assert "止损" in message
+    assert "止盈" in message
+    assert "非投资建议" in message
 
     weak_msg = build_message(
         [],
@@ -103,7 +104,7 @@ def test_build_message_is_plain_language_with_plan_and_risk_boundary():
         scored_count=0,
         regime=REGIME_WEAK,
     )
-    assert "暂停推荐新标的" in weak_msg
+    assert "暂停新买" in weak_msg
 
 
 def test_detect_intraday_alert_and_catalyst_rendering():
@@ -142,7 +143,7 @@ def test_detect_intraday_alert_and_catalyst_rendering():
         ],
         intraday=True,
     )
-    assert "盘中异动提醒" in msg
+    assert "盘中异动" in msg
     assert "股东减持公告" in msg
 
 
@@ -185,3 +186,28 @@ def test_send_dingtalk_markdown_signs_and_rejects_other_hosts():
         assert "钉钉" in str(exc)
     else:
         raise AssertionError("non-DingTalk host should be rejected")
+
+
+def test_history_and_control_note_flags_drop_control_and_previous_mention():
+    closes = [10.0 + i * 0.1 for i in range(25)]
+    closes[15] = closes[14] * 0.91  # -9% single-day crash
+    highs = [c * 1.05 for c in closes]
+    lows = [c * 0.95 for c in closes]  # 10% intraday swings
+    vols = [1000.0] * 25
+    vols[-2] = 4000.0  # 4x volume churn
+    closes[-2] = closes[-3] * 0.998
+    daily = pd.DataFrame({"close": closes, "high": highs, "low": lows, "volume": vols})
+    state = {"alerts": {"2026-12-01": {"600001": {"price": 11.0, "score": 80}}}}
+
+    note = build_history_and_control_note(
+        daily,
+        current_price=closes[-1],
+        state=state,
+        symbol="600001",
+        today="2026-12-03",
+        money="¥",
+    )
+    assert "近5日" in note
+    assert "上次提及12-01" in note
+    assert "单日大跌" in note
+    assert "巨量滞涨" in note or "扫盘" in note

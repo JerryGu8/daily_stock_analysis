@@ -1574,6 +1574,39 @@ Concept lagging: {bottom_concepts_text if bottom_concepts_text else "N/A"}"""
 Output the report content directly, no extra commentary.
 """
 
+        # brief 模式：面向钉钉/移动端的精简结构化大盘速报（约300-400字，每条1-2句大白话）
+        report_type = str(getattr(self.config, "report_type", "") or "").strip().lower()
+        if report_type == "brief" and review_language != "en":
+            return f"""你是给稳健投资者写简报的{self._get_market_scope_name('zh')}分析师。请根据以下数据输出**结构清晰、简单明了**的复盘：
+
+【要求】
+- 全文控制在 300–400 字左右，每条用 1–2 句通顺的大白话讲清楚，禁止长篇大论、禁止堆砌专业黑话（如量价背离/筹码/分歧转一致等）
+- 只输出纯 Markdown，禁止代码块和 JSON
+- 严格按下面 4 条结构输出
+{data_boundary_requirement}
+
+---
+# 今日市场数据（{overview.date}）
+## 主要指数
+{indices_placeholder}
+{stats_block}
+{sector_block}
+{data_limits_block}
+## 市场新闻
+{news_placeholder}
+---
+
+# 输出模板（严格照此结构，不要加多余章节）
+
+## {zh_report_title}
+
+- **一句话定调**：（1–2 句话说清今天整体偏强/震荡/偏弱，以及背后的核心原因）
+- **盘面与板块**：（1–2 句话概括主要指数表现、资金主要流向哪些板块、哪些板块在拖后腿）
+- **重要消息催化**：（挑 2 条真正影响市场的新闻或政策，用大白话说明利好还是利空、影响什么方向；无明显消息就直说）
+- **稳健操作建议**：（1–2 句话给出明确做法：适合持股观望还是控仓防守、别追什么、重点防范什么风险）
+
+直接输出以上内容，不要加开场白或结语。"""
+
         # A 股场景使用中文提示语
         return f"""你是一位专业的{self._get_market_scope_name('zh')}分析师，请根据以下数据生成一份结构化的{self._get_market_scope_name('zh')}大盘复盘报告。
 

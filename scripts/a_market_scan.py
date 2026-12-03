@@ -43,6 +43,7 @@ from scripts.steady_strategy import (
     MarketRegime,
     REGIME_UNKNOWN,
     TradePlan,
+    build_history_and_control_note,
     build_trade_plan,
     classify_regime,
     discipline_footer,
@@ -183,8 +184,8 @@ def detect_intraday_alert(
             title=title,
             alert_type="急跌预警",
             price_text=price_text,
-            detail=f"盘中跌幅较大（{change_pct:+.1f}%）",
-            action_hint="先核查是否突发利空；若已持有且跌破止损价请果断卖出，未持有切忌盲目抄底",
+            detail=f"跌{change_pct:.1f}%",
+            action_hint="查利空；破止损必卖，不抄底",
             is_watchlist=True,
         )
     if change_pct >= move_threshold_pct:
@@ -193,8 +194,8 @@ def detect_intraday_alert(
             title=title,
             alert_type="急涨异动",
             price_text=price_text,
-            detail=f"盘中快速拉升（{change_pct:+.1f}%）",
-            action_hint="有资金快速介入，先看下方消息催化；未持有切忌追高，已持有可顺势分批止盈",
+            detail=f"涨{change_pct:+.1f}%",
+            action_hint="未持不追高；已持可分批止盈",
             is_watchlist=True,
         )
     if (
@@ -203,14 +204,13 @@ def detect_intraday_alert(
         and volume_ratio >= volume_ratio_threshold
         and abs(change_pct) >= 2.0
     ):
-        direction = "放量上涨" if change_pct > 0 else "放量下跌"
         return IntradayAlert(
             symbol=code,
             title=title,
             alert_type="放量异动",
             price_text=price_text,
-            detail=f"盘中{direction}，成交量约为平时的 {volume_ratio:.1f} 倍",
-            action_hint="资金明显活跃，建议留意消息面变化，等走势明朗再决定",
+            detail=f"量比{volume_ratio:.1f}x",
+            action_hint="资金活跃，先看催化再定",
             is_watchlist=True,
         )
     return None
@@ -371,7 +371,13 @@ def fetch_a_stock_headlines(code: str, name: str, *, max_results: int = 4) -> li
         return []
 
 
-def enrich_opportunity_context(item: Opportunity) -> Opportunity:
+def enrich_opportunity_context(
+    item: Opportunity,
+    *,
+    daily: pd.DataFrame | None = None,
+    state: Mapping[str, Any] | None = None,
+    market_date: str = "",
+) -> Opportunity:
     headlines = fetch_a_stock_headlines(item.code, item.name)
     fundamental = plain_valuation_note(pe=item.pe_ratio)
     context = summarize_catalyst_plain(
@@ -379,10 +385,24 @@ def enrich_opportunity_context(item: Opportunity) -> Opportunity:
         headlines=headlines,
         fundamental=fundamental,
     )
-    return replace(item, context=context)
+    history_note = build_history_and_control_note(
+        daily,
+        current_price=item.price,
+        state=state,
+        symbol=item.code,
+        today=market_date,
+        money="¥",
+    )
+    return replace(item, context=replace(context, history_note=history_note))
 
 
-def enrich_alert_context(alert: IntradayAlert) -> IntradayAlert:
+def enrich_alert_context(
+    alert: IntradayAlert,
+    *,
+    daily: pd.DataFrame | None = None,
+    state: Mapping[str, Any] | None = None,
+    market_date: str = "",
+) -> IntradayAlert:
     clean_name = alert.title.split("（", 1)[0]
     headlines = fetch_a_stock_headlines(alert.symbol, clean_name)
     context = summarize_catalyst_plain(
@@ -390,7 +410,20 @@ def enrich_alert_context(alert: IntradayAlert) -> IntradayAlert:
         headlines=headlines,
         extra_note=f"{alert.alert_type}：{alert.detail}",
     )
-    return replace(alert, context=context)
+    current_price = 0.0
+    if daily is not None and not daily.empty:
+        closes = _numeric_series(daily, "close")
+        if not closes.empty:
+            current_price = float(closes.iloc[-1])
+    history_note = build_history_and_control_note(
+        daily,
+        current_price=current_price,
+        state=state,
+        symbol=alert.symbol,
+        today=market_date,
+        money="¥",
+    )
+    return replace(alert, context=replace(context, history_note=history_note))
 
 
 def analyze_one(
@@ -399,7 +432,7 @@ def analyze_one(
     *,
     move_threshold_pct: float,
     volume_ratio_threshold: float,
-) -> tuple[Opportunity | None, IntradayAlert | None]:
+) -> tuple[str, pd.DataFrame | None, Opportunity | None, IntradayAlert | None]:
     try:
         daily, source = manager.get_daily_data(code, days=260)
         quote = manager.get_realtime_quote(code, log_final_failure=False)
@@ -412,10 +445,10 @@ def analyze_one(
             move_threshold_pct=move_threshold_pct,
             volume_ratio_threshold=volume_ratio_threshold,
         )
-        return opportunity, alert
+        return code, daily, opportunity, alert
     except Exception as exc:
         LOGGER.warning("%s 扫描失败，跳过本轮候选: %s", code, exc)
-        return None, None
+        return code, None, None, None
 
 
 def scan_watchlist(
@@ -427,10 +460,11 @@ def scan_watchlist(
     move_threshold_pct: float = 4.5,
     volume_ratio_threshold: float = 2.2,
     manager: DataFetcherManager | None = None,
-) -> tuple[list[Opportunity], list[IntradayAlert], int]:
+) -> tuple[list[Opportunity], list[IntradayAlert], dict[str, pd.DataFrame], int]:
     fetcher = manager or DataFetcherManager()
     scored: list[Opportunity] = []
     alerts: list[IntradayAlert] = []
+    daily_map: dict[str, pd.DataFrame] = {}
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(
@@ -443,17 +477,18 @@ def scan_watchlist(
             for code in codes
         }
         for future in as_completed(futures):
-            opportunity, alert = future.result()
+            code, daily, opportunity, alert = future.result()
+            if daily is not None and not daily.empty:
+                daily_map[code] = daily
             if opportunity is not None:
                 scored.append(opportunity)
             if alert is not None:
                 alerts.append(alert)
     candidates = [item for item in scored if item.score >= score_threshold]
     candidates.sort(key=lambda item: (item.score, -item.volatility_20d), reverse=True)
-    # Prioritize sharp drops first, then surges, then volume spikes.
     priority = {"急跌预警": 0, "急涨异动": 1, "放量异动": 2}
     alerts.sort(key=lambda item: priority.get(item.alert_type, 9))
-    return candidates[:max_candidates], alerts[:3], len(scored)
+    return candidates[:max_candidates], alerts[:3], daily_map, len(scored)
 
 
 def load_state(path: Path) -> dict[str, Any]:
@@ -499,9 +534,9 @@ def build_message(
 ) -> str:
     del scored_count
     header_title = (
-        f"# ⚡ A股盘中异动与机会（{now_cn:%m-%d %H:%M}）"
+        f"### ⚡ A股盘中异动｜{now_cn:%m-%d %H:%M}"
         if intraday
-        else f"# 📊 A股今日稳健观察（{now_cn:%m-%d %H:%M}）"
+        else f"### 📊 A股稳健观察｜{now_cn:%m-%d %H:%M}"
     )
     lines = [
         header_title,
@@ -514,15 +549,12 @@ def build_message(
 
     if not regime.allow_new_buys:
         if not alerts:
-            lines.append("今日大盘偏弱，暂停推荐新标的，先管好现有仓位。")
+            lines.append("- **结论**：大盘偏弱，暂停新买。")
     elif candidates:
-        lines.append(
-            f"### ✅ 稳健买点观察（从 {watchlist_count} 只自选股中挑出 **{len(candidates)} 只**）"
-        )
-        lines.append("")
+        lines.append(f"**✅ 稳健候选（{len(candidates)}/{watchlist_count}只）**")
         for index, item in enumerate(candidates, start=1):
             plan: TradePlan = build_trade_plan(item.price, item.ma20, item.support, regime)
-            change = f"（今日 {item.change_pct:+.1f}%）" if item.change_pct is not None else ""
+            change = f" ({item.change_pct:+.1f}%)" if item.change_pct is not None else ""
             lines.extend(
                 format_pick_lines(
                     index=index,
@@ -536,10 +568,9 @@ def build_message(
                 )
             )
     elif not alerts:
-        lines.append(
-            f"今天检查了 {watchlist_count} 只自选股，没有符合“不追高、不抄底”稳健条件的标的，建议继续观望。"
-        )
+        lines.append(f"- **结论**：自选{watchlist_count}只暂无稳健买点，继续观望。")
 
+    lines.append("")
     lines.extend(discipline_footer(regime))
     return "\n".join(lines)
 
@@ -636,7 +667,7 @@ def run(args: argparse.Namespace) -> int:
     effective_threshold = min(95, base_threshold + regime.threshold_bonus)
     effective_limit = min(max_candidates, regime.max_picks) if regime.allow_new_buys else 0
 
-    raw_candidates, raw_alerts, scored_count = scan_watchlist(
+    raw_candidates, raw_alerts, daily_map, scored_count = scan_watchlist(
         stock_list,
         max_workers=max_workers,
         score_threshold=effective_threshold,
@@ -673,9 +704,24 @@ def run(args: argparse.Namespace) -> int:
             )
             return 0
 
-    # Enrich only the final picks & alerts with news catalysts & plain-language notes.
-    enriched_candidates = [enrich_opportunity_context(item) for item in candidates]
-    enriched_alerts = [enrich_alert_context(item) for item in alerts]
+    enriched_candidates = [
+        enrich_opportunity_context(
+            item,
+            daily=daily_map.get(item.code),
+            state=state,
+            market_date=market_date,
+        )
+        for item in candidates
+    ]
+    enriched_alerts = [
+        enrich_alert_context(
+            item,
+            daily=daily_map.get(item.symbol),
+            state=state,
+            market_date=market_date,
+        )
+        for item in alerts
+    ]
 
     message = build_message(
         enriched_candidates,
@@ -700,7 +746,7 @@ def run(args: argparse.Namespace) -> int:
     day_alerts = state.setdefault("alerts", {}).setdefault(market_date, {})
     sent_at = now.isoformat()
     for item in enriched_candidates:
-        day_alerts[item.code] = {"sent_at": sent_at, "score": item.score}
+        day_alerts[item.code] = {"sent_at": sent_at, "score": item.score, "price": item.price}
     for alert in enriched_alerts:
         day_alerts[f"{ALERT_KEY_PREFIX}{alert.symbol}"] = {
             "sent_at": sent_at,

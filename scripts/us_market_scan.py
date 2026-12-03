@@ -43,6 +43,7 @@ from scripts.steady_strategy import (
     MarketRegime,
     REGIME_UNKNOWN,
     TradePlan,
+    build_history_and_control_note,
     build_trade_plan,
     classify_regime,
     discipline_footer,
@@ -340,9 +341,9 @@ def detect_us_intraday_alerts(
                 symbol=ticker,
                 title=ticker,
                 alert_type="急跌预警",
-                price_text=f"${latest:.2f}（{change_pct:+.1f}%）",
-                detail=f"盘中跌幅较大（{change_pct:+.1f}%）",
-                action_hint="先查是否突发利空或财报不及预期；已持有且破止损位请果断卖出，未持有不盲目抄底",
+                price_text=f"${latest:.2f} ({change_pct:+.1f}%)",
+                detail=f"跌{change_pct:.1f}%",
+                action_hint="查利空/财报；破止损必卖，不抄底",
                 is_watchlist=is_wl,
             )
             priority = 0 if is_wl else 2
@@ -351,9 +352,9 @@ def detect_us_intraday_alerts(
                 symbol=ticker,
                 title=ticker,
                 alert_type="急涨异动",
-                price_text=f"${latest:.2f}（{change_pct:+.1f}%）",
-                detail=f"盘中快速拉升（{change_pct:+.1f}%）",
-                action_hint="有资金快速涌入，先看下方消息催化；未持有切忌追高，已持有可顺势分批止盈",
+                price_text=f"${latest:.2f} ({change_pct:+.1f}%)",
+                detail=f"涨{change_pct:+.1f}%",
+                action_hint="未持不追高；已持可分批止盈",
                 is_watchlist=is_wl,
             )
             priority = 1 if is_wl else 3
@@ -525,17 +526,37 @@ def fetch_us_news_and_fundamental(ticker: str, *, max_news: int = 4) -> tuple[li
     return headlines, fundamental
 
 
-def enrich_candidate_context(candidate: Candidate) -> Candidate:
+def enrich_candidate_context(
+    candidate: Candidate,
+    *,
+    daily: pd.DataFrame | None = None,
+    state: Mapping[str, Any] | None = None,
+    market_date: str = "",
+) -> Candidate:
     headlines, fundamental = fetch_us_news_and_fundamental(candidate.ticker)
     context = summarize_catalyst_plain(
         name=candidate.ticker,
         headlines=headlines,
         fundamental=fundamental,
     )
-    return replace(candidate, context=context)
+    history_note = build_history_and_control_note(
+        daily,
+        current_price=candidate.price,
+        state=state,
+        symbol=candidate.ticker,
+        today=market_date,
+        money="$",
+    )
+    return replace(candidate, context=replace(context, history_note=history_note))
 
 
-def enrich_us_alert_context(alert: IntradayAlert) -> IntradayAlert:
+def enrich_us_alert_context(
+    alert: IntradayAlert,
+    *,
+    daily: pd.DataFrame | None = None,
+    state: Mapping[str, Any] | None = None,
+    market_date: str = "",
+) -> IntradayAlert:
     headlines, fundamental = fetch_us_news_and_fundamental(alert.symbol)
     context = summarize_catalyst_plain(
         name=alert.symbol,
@@ -543,7 +564,20 @@ def enrich_us_alert_context(alert: IntradayAlert) -> IntradayAlert:
         fundamental=fundamental,
         extra_note=f"{alert.alert_type}：{alert.detail}",
     )
-    return replace(alert, context=context)
+    current_price = 0.0
+    if daily is not None and not daily.empty and "Close" in daily:
+        closes = pd.to_numeric(daily["Close"], errors="coerce").dropna()
+        if not closes.empty:
+            current_price = float(closes.iloc[-1])
+    history_note = build_history_and_control_note(
+        daily,
+        current_price=current_price,
+        state=state,
+        symbol=alert.symbol,
+        today=market_date,
+        money="$",
+    )
+    return replace(alert, context=replace(context, history_note=history_note))
 
 
 def rank_candidates(
@@ -653,6 +687,7 @@ def mark_alerted(
         day_alerts[candidate.ticker] = {
             "sent_at": sent_at,
             "score": candidate.score,
+            "price": candidate.price,
         }
 
 
@@ -669,7 +704,7 @@ def build_message(
 ) -> str:
     del scored_count, watchlist_count, universe_source
     lines = [
-        f"# 📈 美股稳健机会与异动（{now_et:%m-%d %H:%M} 美东）",
+        f"### 📈 美股稳健与异动｜{now_et:%m-%d %H:%M} 美东",
         *regime_header(regime),
         "",
     ]
@@ -679,12 +714,9 @@ def build_message(
 
     if not regime.allow_new_buys:
         if not alerts:
-            lines.append("今日美股大盘偏弱，暂停推荐新标的，先管好现有仓位。")
+            lines.append("- **结论**：美股大盘偏弱，暂停新买。")
     elif candidates:
-        lines.append(
-            f"### ✅ 稳健买点观察（从 {universe_count} 只大公司和自选股里挑出 **{len(candidates)} 只**）"
-        )
-        lines.append("")
+        lines.append(f"**✅ 稳健候选（{len(candidates)}/{universe_count}只）**")
         for index, candidate in enumerate(candidates, start=1):
             watchlist_label = " `自选`" if candidate.is_watchlist else ""
             plan: TradePlan = build_trade_plan(
@@ -706,6 +738,7 @@ def build_message(
                 )
             )
 
+    lines.append("")
     lines.extend(discipline_footer(regime))
     return "\n".join(lines)
 
@@ -883,8 +916,24 @@ def run(args: argparse.Namespace) -> int:
         LOGGER.info("本轮没有需要发送的新候选或盘中异动，保持静默")
         return 0
 
-    enriched_candidates = [enrich_candidate_context(item) for item in unseen]
-    enriched_alerts = [enrich_us_alert_context(item) for item in new_intraday_alerts]
+    enriched_candidates = [
+        enrich_candidate_context(
+            item,
+            daily=daily_data.get(item.ticker),
+            state=state,
+            market_date=market_date,
+        )
+        for item in unseen
+    ]
+    enriched_alerts = [
+        enrich_us_alert_context(
+            item,
+            daily=daily_data.get(item.symbol),
+            state=state,
+            market_date=market_date,
+        )
+        for item in new_intraday_alerts
+    ]
 
     message = build_message(
         enriched_candidates,

@@ -100,11 +100,12 @@ REGIME_UNKNOWN = MarketRegime(
 
 @dataclass(frozen=True)
 class CatalystContext:
-    """Non-technical context for one stock: news catalysts, fundamentals, risks."""
+    """Non-technical & continuity context: news, fundamentals, history, risks."""
 
     catalyst: str = ""
     fundamental: str = ""
     risk_note: str = ""
+    history_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -191,20 +192,20 @@ def plain_reasons(
     volatility: float,
     calm_volatility: float,
 ) -> list[str]:
-    """Translate the technical metrics into everyday words."""
+    """Translate the technical metrics into 1–2 crisp, readable clauses."""
     reasons: list[str] = []
     if trend_up:
-        reasons.append("过去几个月稳步上涨")
+        reasons.append("近几个月走势稳步向上")
     if -0.03 <= dist_short_avg <= 0.03:
-        reasons.append("最近回落到近期平均价附近，买入位置不高")
+        reasons.append("最近回落到近期均价附近，买入位置不高")
     elif dist_short_avg < -0.03:
-        reasons.append("短期小幅回调，但大方向没坏")
+        reasons.append("短期小幅回调但大方向没坏")
     elif dist_short_avg <= 0.05:
-        reasons.append("价格略高于近期平均价，涨得不算急")
+        reasons.append("小幅高于近期均价，不算追高")
     if 0 <= return_20d <= 0.12:
-        reasons.append(f"近一个月涨了 {return_20d:.0%}，不急不躁")
+        reasons.append(f"近1个月温和上涨{return_20d:.0%}")
     if volatility <= calm_volatility:
-        reasons.append("股价起伏小，拿着不折腾")
+        reasons.append("平时起伏不大")
     return reasons[:3]
 
 
@@ -214,38 +215,33 @@ def plain_valuation_note(
     revenue_growth: float | None = None,
     sector: str = "",
 ) -> str:
-    """Convert PE / growth / sector into a plain-language fundamental note."""
+    """Convert PE / growth / sector into a compact fundamental tag."""
     parts: list[str] = []
     if sector:
-        parts.append(f"所属行业：{sector}")
+        parts.append(sector)
     if _finite(pe) and pe is not None:
         if pe <= 0:
-            parts.append("目前还没盈利，波动可能偏大")
+            parts.append("暂未盈利")
         elif pe <= 20:
-            parts.append(f"估值便宜（约 {pe:.0f} 倍盈利）")
+            parts.append(f"估值{pe:.0f}x便宜")
         elif pe <= 35:
-            parts.append(f"估值适中（约 {pe:.0f} 倍盈利）")
+            parts.append(f"估值{pe:.0f}x适中")
         else:
-            parts.append(f"估值偏贵（约 {pe:.0f} 倍盈利），别追高")
+            parts.append(f"估值{pe:.0f}x偏贵")
     if _finite(revenue_growth) and revenue_growth is not None:
-        if revenue_growth >= 0.15:
-            parts.append(f"营收增长较快（约 +{revenue_growth:.0%}）")
-        elif revenue_growth >= 0.03:
-            parts.append(f"营收稳步增长（约 +{revenue_growth:.0%}）")
+        if revenue_growth >= 0.05:
+            parts.append(f"营收+{revenue_growth:.0%}")
         elif revenue_growth < -0.05:
-            parts.append(f"营收近期下滑（约 {revenue_growth:.0%}），需多留意")
-    return "；".join(parts)
+            parts.append(f"营收{revenue_growth:.0%}")
+    return "｜".join(parts)
 
 
 def _fallback_catalyst_context(
     headlines: Sequence[str],
     fundamental: str,
 ) -> CatalystContext:
-    clean = [h.strip() for h in headlines if h and h.strip()][:2]
-    if clean:
-        catalyst = "；".join(clean)
-    else:
-        catalyst = "近期未查到明显大消息，目前主要是走势偏稳"
+    clean = [h.strip()[:36] for h in headlines if h and h.strip()][:1]
+    catalyst = clean[0] if clean else "无明显大消息，偏纯走势"
     return CatalystContext(catalyst=catalyst, fundamental=fundamental, risk_note="")
 
 
@@ -306,13 +302,12 @@ def summarize_catalyst_plain(
 
     news_block = "\n".join(f"- {h.strip()}" for h in headlines if h and h.strip()) or "无最新新闻"
     prompt = (
-        f"你是给普通稳健投资者写简报的助手。请根据下面关于【{name}】的资料，用最直白的大白话总结，"
-        "严禁使用市盈率/均线/量比/EPS/MACD 等专业黑话，只返回严格 JSON：\n"
-        '{"catalyst":"一句话说明最近有没有利好或消息催化（35字以内；没有就写近期暂无明显消息催化，以自身走势为主）",'
-        '"risk_note":"一句话提醒潜在风险或要注意的事（30字以内；如无明显利空可留空）"}\n\n'
-        f"基本面参考：{fundamental or '暂无'}\n"
-        f"补充情况：{extra_note or '无'}\n"
-        f"近期新闻标题：\n{news_block}"
+        f"请把【{name}】的近期消息用1–2句通顺的大白话讲清楚，避免专业术语和空话，只返回严格 JSON：\n"
+        '{"catalyst":"30–45字，说清最近有什么利好/利空或业务进展；无则写近期暂无明显消息催化，以自身走势为主",'
+        '"risk_note":"20–30字，提醒最需要注意的一个风险点；无明显风险可留空"}\n\n'
+        f"基本面：{fundamental or '无'}\n"
+        f"异动：{extra_note or '无'}\n"
+        f"新闻：\n{news_block}"
     )
 
     client = session or requests.Session()
@@ -347,24 +342,148 @@ def summarize_catalyst_plain(
 
 
 def regime_header(regime: MarketRegime) -> list[str]:
+    if regime.allow_new_buys:
+        return [
+            f"- **大盘**：{regime.emoji} {regime.label}｜单只≤{regime.position_pct}%｜止盈+{regime.take_profit_pct:.0%}",
+        ]
     return [
-        f"**大盘状态：{regime.emoji} {regime.label}**",
-        f"> {regime.advice}",
+        f"- **大盘**：{regime.emoji} {regime.label}｜暂停新买，守住止损",
     ]
 
 
 def discipline_footer(regime: MarketRegime, *, max_holdings: int = 5) -> list[str]:
-    lines = ["", "———"]
     if regime.allow_new_buys:
-        lines.append(
-            f"📌 每只最多用总资金的 {regime.position_pct}%，最多同时拿 {max_holdings} 只；"
-            "跌到止损价一定要卖，涨到目标先卖一半，剩下的从最高点回落 8% 再卖。"
-        )
+        return [
+            f"> 纪律：最多拿{max_holdings}只，破止损必卖，达止盈先卖半｜仅供参考，非投资建议",
+        ]
+    return ["> 纪律：弱市观望，不追涨不抄底｜仅供参考，非投资建议"]
+
+
+def _col_series(frame: pd.DataFrame, name: str) -> pd.Series:
+    match = next((c for c in frame.columns if str(c).lower() == name.lower()), None)
+    if match is None:
+        return pd.Series(dtype=float)
+    return pd.to_numeric(frame[match], errors="coerce").dropna()
+
+
+def previous_mention_note(
+    state: Mapping[str, object] | None,
+    symbol: str,
+    current_price: float,
+    *,
+    today: str,
+    money: str,
+) -> str:
+    """Look back in state.json to report when this symbol was last mentioned."""
+    if not isinstance(state, Mapping):
+        return ""
+    alerts = state.get("alerts")
+    if not isinstance(alerts, Mapping):
+        return ""
+    for date_str in sorted((d for d in alerts if str(d) < today), reverse=True):
+        day_map = alerts.get(date_str)
+        if not isinstance(day_map, Mapping):
+            continue
+        entry = day_map.get(symbol) or day_map.get(f"__ALERT__{symbol}")
+        if isinstance(entry, Mapping):
+            prev_price = entry.get("price")
+            short_date = str(date_str)[5:] if len(str(date_str)) >= 10 else str(date_str)
+            if isinstance(prev_price, (int, float)) and prev_price > 0 and _finite(current_price):
+                diff = current_price / float(prev_price) - 1.0
+                return f"上次提及{short_date}（当时{money}{float(prev_price):.2f}，至今{diff:+.1%}）"
+            return f"上次提及{short_date}"
+    return ""
+
+
+def build_history_and_control_note(
+    daily: pd.DataFrame | None,
+    *,
+    current_price: float,
+    state: Mapping[str, object] | None = None,
+    symbol: str = "",
+    today: str = "",
+    money: str = "¥",
+) -> str:
+    """Summarize recent 5-day continuity, past sharp drops, and possible control signs."""
+    if daily is None or daily.empty:
+        return ""
+    closes = _col_series(daily, "close")
+    if len(closes) < 10:
+        return ""
+
+    parts: list[str] = []
+
+    # 1) 5-day continuity
+    rets = closes.pct_change().dropna()
+    last5 = rets.tail(5)
+    up_days = int((last5 > 0).sum())
+    down_days = int((last5 < 0).sum())
+    ret_5d = float(closes.iloc[-1] / closes.iloc[-6] - 1.0) if len(closes) >= 6 else 0.0
+    if len(last5) >= 3 and (last5.tail(3) > 0).all():
+        rhythm = f"近5日连涨（{up_days}涨{down_days}跌，累计{ret_5d:+.1%}）"
+    elif len(last5) >= 2 and (last5.tail(2) < 0).all():
+        rhythm = f"近5日{up_days}涨{down_days}跌（累计{ret_5d:+.1%}，近2天小幅回调）"
     else:
-        lines.append("📌 今天以观望为主，不追涨、不抄底。")
-    lines.append(f"🎯 当前环境的收益目标：{regime.annual_goal}")
-    lines.append("⚠️ 以上是程序按规则与公开资讯整理的结果，仅供参考，不构成投资建议。")
-    return lines
+        rhythm = f"近5日{up_days}涨{down_days}跌（累计{ret_5d:+.1%}）"
+    parts.append(rhythm)
+
+    # Cross-day memory if previously mentioned
+    prev_note = previous_mention_note(state, symbol, current_price, today=today, money=money)
+    if prev_note:
+        parts.append(prev_note)
+
+    # 2) Sharp drops / deep drawdown check
+    last20_rets = rets.tail(20)
+    worst_1d = float(last20_rets.min()) if not last20_rets.empty else 0.0
+    last60_closes = closes.tail(60)
+    running_max = last60_closes.cummax()
+    max_dd_60 = float((last60_closes / running_max - 1.0).min()) if not last60_closes.empty else 0.0
+
+    warnings: list[str] = []
+    if worst_1d <= -0.07:
+        warnings.append(f"近1月有过单日大跌（最大{worst_1d:.1%}）")
+    elif max_dd_60 <= -0.20:
+        warnings.append(f"近3月最大回撤达{abs(max_dd_60):.0%}")
+
+    # 3) Observable signs of possible heavy control / wash trading
+    highs = _col_series(daily, "high").reindex(closes.index).dropna()
+    lows = _col_series(daily, "low").reindex(closes.index).dropna()
+    vols = _col_series(daily, "volume").reindex(closes.index).dropna()
+
+    control_flags: list[str] = []
+    if len(highs) >= 20 and len(lows) >= 20:
+        recent_c = closes.tail(20)
+        recent_h = highs.reindex(recent_c.index)
+        recent_l = lows.reindex(recent_c.index)
+        recent_r = rets.reindex(recent_c.index).abs()
+        amp = (recent_h - recent_l) / recent_c.replace(0, float("nan"))
+        spiky_days = int(((amp >= 0.07) & (recent_r <= 0.02)).sum())
+        if spiky_days >= 4:
+            control_flags.append(f"近1月有{spiky_days}天大幅上下扫盘却收平")
+
+    if len(vols) >= 20:
+        avg_vol20 = float(vols.tail(20).mean())
+        avg_vol5 = float(vols.tail(5).mean())
+        if avg_vol20 > 0:
+            if ret_5d >= 0.08 and avg_vol5 < avg_vol20 * 0.7:
+                control_flags.append("近5日缩量硬拉，留意虚涨")
+            recent_vol_ratio = vols.tail(10) / avg_vol20
+            recent_r10 = rets.reindex(recent_vol_ratio.index)
+            churn_days = int(((recent_vol_ratio >= 3.0) & (recent_r10 <= 0.005)).sum())
+            if churn_days >= 1:
+                control_flags.append("近期出现巨量滞涨/疑似对倒")
+
+    if len(last20_rets) >= 15:
+        flat_days = int((last20_rets.tail(15).abs() <= 0.008).sum())
+        if flat_days >= 11:
+            control_flags.append("前期走势过于平直，留意高度控盘迹象")
+
+    if warnings or control_flags:
+        parts.append("⚠️" + "；".join([*warnings, *control_flags]))
+    else:
+        parts.append("近1月未见大跌或明显异常控盘痕迹")
+
+    return "；".join(parts)
 
 
 def format_pick_lines(
@@ -378,49 +497,45 @@ def format_pick_lines(
     money: str,
     context: CatalystContext | None = None,
 ) -> list[str]:
-    reason_text = "；".join(reasons) or "走势稳健，位置合适"
+    del index
+    reason_text = "，".join(reasons) or "整体走势稳健、位置相对安全"
     lines = [
-        f"**{index}. {title}**  推荐度 {stars(score)}",
-        f"> 现价 {price_text}",
-        f"> 📈 走势：{reason_text}",
+        f"- **{title}** {stars(score)}｜{price_text}",
+        f"  - 逻辑：{reason_text}",
     ]
+    if context is not None and context.history_note:
+        lines.append(f"  - 轨迹：{context.history_note}")
+    info_parts: list[str] = []
     if context is not None:
         if context.catalyst:
-            lines.append(f"> 📰 消息催化：{context.catalyst}")
+            info_parts.append(context.catalyst)
         if context.fundamental:
-            lines.append(f"> 🏢 基本面：{context.fundamental}")
+            info_parts.append(context.fundamental)
         if context.risk_note:
-            lines.append(f"> ⚠️ 注意点：{context.risk_note}")
-    lines.extend(
-        [
-            f"> ✅ 买入：不超过 {money}{plan.buy_max:.2f}",
-            f"> 🛑 止损：跌到 {money}{plan.stop:.2f}（约 {plan.stop_pct:.0%}）就卖",
-            f"> 💰 止盈：涨到 {money}{plan.target:.2f}（约 +{plan.target_pct:.0%}）先卖一半",
-            "",
-        ]
+            info_parts.append(f"⚠️{context.risk_note}")
+    if info_parts:
+        lines.append(f"  - 催化：{'｜'.join(info_parts)}")
+    lines.append(
+        f"  - 价位：买≤{money}{plan.buy_max:.2f}｜止损{money}{plan.stop:.2f}({plan.stop_pct:.0%})｜止盈{money}{plan.target:.2f}(+{plan.target_pct:.0%})"
     )
     return lines
 
 
 def format_intraday_alert_lines(alerts: Sequence[IntradayAlert]) -> list[str]:
-    """Render concise plain-language intraday anomaly alerts."""
+    """Render compact structured intraday anomaly alerts."""
     if not alerts:
         return []
-    lines = ["### ⚡ 盘中异动提醒（值得留意）", ""]
-    for idx, alert in enumerate(alerts, start=1):
+    lines = ["**⚡ 盘中异动**"]
+    for alert in alerts:
         tag = " `自选`" if alert.is_watchlist else ""
-        lines.extend(
-            [
-                f"**{idx}. {alert.title}**{tag}｜**{alert.alert_type}**",
-                f"> 现价 {alert.price_text}｜{alert.detail}",
-            ]
-        )
-        if alert.context.catalyst:
-            lines.append(f"> 📰 相关消息：{alert.context.catalyst}")
-        if alert.context.risk_note:
-            lines.append(f"> ⚠️ 注意点：{alert.context.risk_note}")
-        lines.append(f"> 👉 建议：{alert.action_hint}")
-        lines.append("")
+        lines.append(f"- **{alert.title}**{tag} `{alert.alert_type}`｜{alert.price_text}")
+        if alert.context.history_note:
+            lines.append(f"  - 轨迹：{alert.context.history_note}")
+        cat_parts = [p for p in (alert.context.catalyst, f"⚠️{alert.context.risk_note}" if alert.context.risk_note else "") if p]
+        if cat_parts:
+            lines.append(f"  - 催化：{'｜'.join(cat_parts)}")
+        lines.append(f"  - 动作：{alert.action_hint}")
+    lines.append("")
     return lines
 
 

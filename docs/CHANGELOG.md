@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 > For user-friendly release highlights, see the [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases) page.
 
 ## [Unreleased]
+- [改进] 优化大盘分析 `brief` 模板与稳健/异动推送结构（每条 1–2 句精炼大白话），并新增近 5 日连贯性、跨日价格追踪、近期大跌及疑似控盘/异常放量滞涨痕迹提示。
 - [改进] A 股/美股全部 5 条定时工作流与稳健扫描脚本支持钉钉自定义机器人推送（`DINGTALK_WEBHOOK_URL` 与加签 `DINGTALK_SECRET`），并与企业微信保持兼容。
 - [改进] 重构 A 股/美股稳健扫描策略与企业微信极简文案：新增大盘状态风控开关（沪深300/SPY 偏弱时暂停新买）、不追高/不盲目抄底硬过滤、动态止盈与仓位纪律；为最终候选补充消息面催化与基本面大白话摘要；新增 A 股盘中巡检工作流并支持 A/美股盘中急涨、急跌与放量异动预警；定时 LLM 报告默认切换为 `brief` 极简模式。
 - [修复] 统一等价股票代码的本地日线候选与同源窗口解析；冲突沪深交易所代码不再降级匹配裸码，回测仅接受快照或交易日历确认的起点，并在同一起点中优先完整的单一代码窗口。
