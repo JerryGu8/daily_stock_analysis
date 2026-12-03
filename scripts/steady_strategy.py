@@ -283,6 +283,19 @@ def summarize_catalyst_plain(
             api_key = keys.split(",")[0].strip()
     base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
     model = (os.getenv("OPENAI_MODEL") or "").strip()
+
+    # Fall back directly to DeepSeek if OPENAI_* is not configured.
+    if not api_key or not model:
+        ds_key = (os.getenv("DEEPSEEK_API_KEY") or "").strip()
+        if not ds_key:
+            ds_keys = (os.getenv("DEEPSEEK_API_KEYS") or "").strip()
+            if ds_keys:
+                ds_key = ds_keys.split(",")[0].strip()
+        if ds_key:
+            api_key = ds_key
+            base_url = "https://api.deepseek.com/v1"
+            model = model or "deepseek-chat"
+
     if not api_key or not model:
         return fallback
 
